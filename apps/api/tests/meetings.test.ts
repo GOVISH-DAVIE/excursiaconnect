@@ -235,10 +235,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("scheduling", () => {
         const booked = answers.filter((a) => a.status === 200).length;
         expect(booked).toBe(expected);
         expect(answers.filter((a) => a.status !== 200).every((a) => a.status === 409 && reason(a).length > 5)).toBe(true);
-        // the plan's target is every answer within 2 s; on this machine, with the test suite's other work, allow more
+        // the plan's target: every answer within 2 s (about 0.6 s here, with the kept rows: dealroom.repo.ts)
         const slowest = Math.max(...answers.map((a) => a.ms));
         console.log(`[burst] ${b.name}: ${booked} booked of 50, the slowest answer in ${slowest} ms`);
-        expect(slowest).toBeLessThan(5_000);
+        expect(slowest).toBeLessThan(2_000);
         // no two active busy rows with one key overlap: the database agrees with the rules
         const overlaps = await db.$queryRaw<{ n: bigint }[]>`select count(*) as n from dr_busy a join dr_busy b on a.event_id = b.event_id and a.key = b.key and a.id < b.id and a.slot && b.slot where a.active and b.active`;
         expect(Number(overlaps[0].n)).toBe(0);

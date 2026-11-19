@@ -955,7 +955,11 @@ Each milestone from here on builds its feature the same way, as in [architecture
     - the three 50-request bursts
     - auto-propose for 150 pairs
   - **The bursts** (one room and table at one time; Deal floor A's four tables; three times in two rooms) book 1, 4 and 6 of 50 over HTTP, exactly what the rules allow taken one by one, and the database holds no two overlapping active rows.
-  - **Not met yet:** the slowest answer in a burst takes 2.0 to 2.3 s against the 2 s target. The 50 requests queue on the event's lock, and each loads the whole aggregate. Loading less per booking is the fix, before the load tests.
+  - **Met, 19 Nov 2026:** the slowest answer in a burst took 2.0 to 2.3 s against the 2 s target. The 50 requests queue on the event's lock, and each loaded the whole Deal Room (about 1 MB, the applications alone 518 KB) and built its state, for a rule that refuses in under a millisecond: about 36 ms each, one after the other.
+    - The rows a write loads are now kept, with the state built from them, and used again while the database holds the same rows (`dealroom.repo.ts`). Under the lock, one query takes a fingerprint: each table's row count and the sum of its rows' `xmin`. PostgreSQL gives a row a new `xmin` on every insert and update, and a delete changes the count, so a change by anyone, in any process, loads the rows again.
+    - The kept rows and state are read-only: a rule or a screen that changed them in place would fail with nothing written, rather than leave the next write reading rows the database doesn't hold. Every test passes with them read-only, and no service sorts or adds to them in place.
+    - Now 0.25 to 0.64 s for the three bursts, with the same bookings and no clash in the database. The test now holds every answer to 2 s.
+    - `apps/api/tests/kept-rows.test.ts`: the rows are used again while nothing changes; an update through Prisma, a raw update that leaves every timestamp as it was, an insert, a delete and a change to the event or the settings each load them again.
   - In the browser on the demo database, at phone width:
     - Operations proposed Zambezi Irrigation and Turkana at 11:30 from the picker, then auto-proposed the other five ready pairs.
     - Sahel Water confirmed its new meeting and asked to move its Lakeside meeting to 14:00. Lakeside agreed, and operations accepted the move.

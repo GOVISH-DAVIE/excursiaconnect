@@ -10,6 +10,12 @@
  * with `{ appId }` the transaction takes the event's lock *shared* and that application's row lock, and loads only
  * that row and the config. Autosaves to different applications then run side by side; two to the same application
  * queue on its row; and every other write still takes the event's lock alone, so it never interleaves with one.
+ *
+ * The rows a write loads are kept (`kept`) and used again while the database holds the same rows: under the lock, one
+ * query takes a fingerprint of everything `loadWith` reads, each table's row count and the sum of its rows' `xmin`
+ * (PostgreSQL gives a row a new xmin on every insert and update, and a delete changes the count), so a write by
+ * anyone, in any process, changes it. In a burst for one slot the first write books it, and the rest load nothing to
+ * be refused: at 50 requests the whole aggregate was loaded 50 times, one after the other (M3.2).
  */
 import { randomUUID } from "node:crypto";
 import type { Db, Prisma } from "@excursia/db";
@@ -63,6 +69,37 @@ async function loadWith(c: Client, eventId: string): Promise<EventStored | null>
     dealRoom: { config, staff, apps, matches, meetings, sessions, opportunities, exceptions, incidents, consents, access, outbox, counters },
     core: { organisers, events: [event], tiers, delegates },
   };
+}
+
+/** Every table `loadWith` reads, for this event: what the fingerprint covers. */
+const FINGERPRINTED = ["dr_staff", "dr_application", "dr_match", "dr_meeting", "dr_session", "dr_opportunity", "dr_exception", "dr_incident", "dr_consent", "dr_access", "outbox_message", "dr_counter", "dr_config", "tier", "delegate"] as const;
+
+/**
+ * The aggregate's rows as they are now, in one query: per table, the row count and the sum of the rows' xmin. Any
+ * insert, update or delete committed by anyone changes it. The event and its organiser are in it too.
+ */
+async function fingerprintWith(c: Client, eventId: string): Promise<string> {
+  const part = (table: string) => `(SELECT count(*) || ':' || coalesce(sum(xmin::text::bigint), 0) FROM ${table} WHERE event_id = $1)`;
+  const sql = `SELECT concat_ws('|', ${FINGERPRINTED.map(part).join(", ")},
+    (SELECT count(*) || ':' || coalesce(sum(xmin::text::bigint), 0) FROM event WHERE id = $1),
+    (SELECT count(*) || ':' || coalesce(sum(xmin::text::bigint), 0) FROM organiser WHERE id = (SELECT organiser_id FROM event WHERE id = $1))) AS fp`;
+  return (await c.$queryRawUnsafe<{ fp: string }[]>(sql, eventId))[0].fp;
+}
+
+/**
+ * Makes the kept rows read-only, so a rule or a screen that changed them in place would fail at once, with nothing
+ * written, rather than leave the next command reading rows the database doesn't hold. Plain objects and arrays only:
+ * dates and decimals are left as they are.
+ */
+export function freeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === Array.prototype || proto === null) {
+      Object.freeze(value);
+      for (const v of Object.values(value)) freeze(v);
+    }
+  }
+  return value;
 }
 
 /** One application of the event and what its own rules read with it (the config, the event): nothing else. */
@@ -175,6 +212,8 @@ async function saveWith(tx: Prisma.TransactionClient, eventId: string, ch: Chang
 }
 
 export function createDealRoomRepo(db: Db) {
+  /** Each event's rows as the last write under its lock loaded them, with their fingerprint. */
+  const kept = new Map<string, { fp: string; stored: EventStored }>();
   return {
     load: (eventId: string) => loadWith(db, eventId),
 
@@ -207,7 +246,15 @@ export function createDealRoomRepo(db: Db) {
             stored = await loadOneWith(tx, eventId, scope.appId);
           } else {
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
-            stored = await loadWith(tx, eventId);
+            // the rows the last write loaded, if nothing has changed since; otherwise loaded again and kept
+            const fp = await fingerprintWith(tx, eventId);
+            const hit = kept.get(eventId);
+            if (hit && hit.fp === fp) stored = hit.stored;
+            else {
+              stored = await loadWith(tx, eventId);
+              if (stored) kept.set(eventId, { fp, stored: freeze(stored) });
+              else kept.delete(eventId);
+            }
           }
           return work({
             stored,

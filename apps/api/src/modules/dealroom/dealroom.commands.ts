@@ -23,7 +23,7 @@ import { HttpError } from "../../http/errors";
 import { toInstant } from "../../persistence/time";
 import { coreFromRows, coreToRows } from "../events/events.mapper";
 import { dealRoomFromRows, dealRoomToRows, type DealRoomRows } from "./dealroom.mapper";
-import type { AuditRow, Changes, DealRoomRepo, EventStored, StaffLink } from "./dealroom.repo";
+import { freeze, type AuditRow, type Changes, type DealRoomRepo, type EventStored, type StaffLink } from "./dealroom.repo";
 
 /** What the Deal Room's rules read beyond the Deal Room: the event's own core records. Its rooms come from the
  *  Deal Room's settings (roomsOf); zones and the programme join when the rules that read them move onto the
@@ -33,6 +33,21 @@ const EMPTY_CORE = {
   team: [], shifts: [], grants: {}, zones: [], rooms: [], sessions: [], orders: [], messages: [],
   expo: { clock: "", actingMemberId: "", configs: {} },
 };
+
+/**
+ * The state built from the kept rows (dealroom.repo.ts), at one minute of the rules' clock: built again only when the
+ * rows or the minute change, and read-only, as the kept rows are. Its rows as the diff reads them are kept with it.
+ */
+const built = new WeakMap<EventStored, { at: string; state: AppState }>();
+const rowsOfState = new WeakMap<AppState, { dr: DealRoomRows; core: ReturnType<typeof coreToRows> }>();
+
+function stateFor(eventId: string, stored: EventStored, at: string): AppState {
+  const was = built.get(stored);
+  if (was && was.at === at) return was.state;
+  const state = freeze(stateOf(eventId, stored, at));
+  built.set(stored, { at, state });
+  return state;
+}
 
 export function stateOf(eventId: string, stored: EventStored, now: string): AppState {
   const core = coreFromRows(stored.core);
@@ -68,12 +83,20 @@ const ENTITY: Partial<Record<keyof DealRoomRows, string>> = {
   incidents: "dr_incident",
 };
 
+function rowsOf(eventId: string, state: AppState, now: string) {
+  return {
+    dr: dealRoomToRows(state.dealRoom, eventId, now),
+    core: coreToRows({ organisers: [], events: [], tiers: state.tiers, delegates: state.delegates }, { demo: false }),
+  };
+}
+
 function changesBetween(eventId: string, before: AppState, after: AppState, now: string): Changes {
-  const b = dealRoomToRows(before.dealRoom, eventId, now);
-  const a = dealRoomToRows(after.dealRoom, eventId, now);
+  // the state before is the kept one: its rows are worked out once per minute, not once per write
+  let was = rowsOfState.get(before);
+  if (!was) rowsOfState.set(before, (was = rowsOf(eventId, before, now)));
+  const is = rowsOf(eventId, after, now);
+  const [b, a, bc, ac] = [was.dr, is.dr, was.core, is.core];
   const id = (r: { id: string }) => r.id;
-  const bc = coreToRows({ organisers: [], events: [], tiers: before.tiers, delegates: before.delegates }, { demo: false });
-  const ac = coreToRows({ organisers: [], events: [], tiers: after.tiers, delegates: after.delegates }, { demo: false });
   return {
     dealRoom: {
       config: JSON.stringify(b.config) === JSON.stringify(a.config) ? null : a.config,
@@ -163,7 +186,7 @@ export function createCommands({ repo, now, newId = (p) => `${p}_${randomUUID().
         if (!stored) throw new HttpError("not_found", "This event has no Deal Room.");
         const at = nairobiNow(now());
         const ctx: Ctx = { now: at, newId, actor: cmd.actor };
-        const before = stateOf(cmd.eventId, stored, at);
+        const before = cmd.only ? stateOf(cmd.eventId, stored, at) : stateFor(cmd.eventId, stored, at);
         cmd.owned?.(before);
         let state = before;
         const actions = cmd.actions(before, ctx);
