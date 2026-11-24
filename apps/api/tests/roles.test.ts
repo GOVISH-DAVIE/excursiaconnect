@@ -40,6 +40,7 @@ const SCREENS: Record<string, string> = {
   "/team/sessions": `/v1/sessions/${EV}`,
   "/team/live": `/v1/live/${EV}`,
   "/team/pipeline": `/v1/pipeline/${EV}`,
+  "/team/reports": `/v1/reports/${EV}`,
   "/team/messages": `/v1/dealroom/${EV}/messages`,
   "/team/desk": `/v1/scan/${EV}/devices`,
   "/team/dealroom/settings": `/v1/dealroom/${EV}/settings`,
@@ -48,10 +49,10 @@ const SCREENS: Record<string, string> = {
 /** What each role's menu holds, written out, so a change to it is a change to this test too. */
 const EXPECTED: Record<keyof typeof STAFF, string[]> = {
   lead: Object.keys(SCREENS),
-  reviewer: ["/team/overview", "/team/applications", "/team/matching", "/team/sessions", "/team/live", "/team/pipeline", "/team/messages", "/team/dealroom/settings"],
-  operations: ["/team/overview", "/team/meetings", "/team/sessions", "/team/live", "/team/messages", "/team/desk"],
-  coordinator: ["/team/overview", "/team/matching", "/team/meetings", "/team/sessions", "/team/live", "/team/pipeline", "/team/messages", "/team/desk"],
-  oversight: ["/team/overview"],
+  reviewer: ["/team/overview", "/team/applications", "/team/matching", "/team/sessions", "/team/live", "/team/pipeline", "/team/reports", "/team/messages", "/team/dealroom/settings"],
+  operations: ["/team/overview", "/team/meetings", "/team/sessions", "/team/live", "/team/reports", "/team/messages", "/team/desk"],
+  coordinator: ["/team/overview", "/team/matching", "/team/meetings", "/team/sessions", "/team/live", "/team/pipeline", "/team/reports", "/team/messages", "/team/desk"],
+  oversight: ["/team/overview", "/team/reports"],
 };
 
 /** The screen an emailed link opens: one application or pair opens on its list's screen. */

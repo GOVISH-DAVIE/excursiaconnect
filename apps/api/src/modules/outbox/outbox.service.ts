@@ -45,6 +45,9 @@ export function linkFor(web: string, r: Recipient, link: string): string {
     if (report) return `${web}/team/live?tab=closeout&day=${report}`;
     if (/\/dealroom\/live\b/.test(link)) return `${web}/team/live`;
     // one opportunity, or the pipeline: a participant's update, a reassignment, the weekly digest (M4.1)
+    // the archive's post-summit pack, and the monthly conversion report (M4.2, M4.3)
+    if (/\/dealroom\/opportunities\?tab=Export\b/.test(link)) return `${web}/team/reports`;
+    if (/\/dealroom\/reports\?tab=Conversion\b/.test(link)) return `${web}/team/reports?report=conversion`;
     const opp = /\/dealroom\/opportunities\/(op_[a-z0-9_]+)/.exec(link)?.[1];
     if (opp) return `${web}/team/pipeline/${opp}`;
     if (/\/dealroom\/opportunities\b/.test(link)) return `${web}/team/pipeline`;

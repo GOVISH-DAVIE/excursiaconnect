@@ -47,6 +47,8 @@ export function menuOf(r: ReturnType<typeof rolesOf>): { href: string; label: st
   if (r.sessions) nav.push({ href: "/team/sessions", label: "Sessions" });
   if (r.live) nav.push({ href: "/team/live", label: "Live board" });
   if (r.pipeline) nav.push({ href: "/team/pipeline", label: "Pipeline" });
+  // every Deal Room role reads the targets and the reports for the areas it works on; oversight, all of them (M4.3)
+  if (r.dealRoom) nav.push({ href: "/team/reports", label: "Reports" });
   if (r.messages) nav.push({ href: "/team/messages", label: "Messages" });
   if (r.desk) nav.push({ href: "/team/desk", label: "Desk scanners" });
   // the lead sets it up; reviewers read it, as the rubric and windows they work to

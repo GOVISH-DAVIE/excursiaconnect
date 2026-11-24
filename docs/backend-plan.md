@@ -1155,7 +1155,7 @@ Each milestone from here on builds its feature the same way, as in [architecture
 | --- | --- | --- |
 | M4.1 | **Pipeline and opportunities** from the summary columns; participant updates; outcomes in five tiers | The pipeline on production matches its records **Built 24 Nov 2026, tested by the API and walked by the lead in the browser:** the pipeline reads the opportunity table's own columns and matches its records one by one; owners work each record through the rules, each refusal with its reason; the lead and coordinators see it all, review it monthly and reassign; participants answer the team's requests from their own page; records are read-only after the conversion end date. On production once M1.5 is. Notes below |
 | M4.2 | **Jobs**: weekly digests, monthly review, overdue actions, archive at the conversion end, document deletion at retention | Each job runs once and on time, visible in the job log **Built 24 Nov 2026:** the worker runs each job through the rules under the event's lock, and writes its run to a new job log in the same transaction, keyed by job, event and period, so a second run is impossible; the lead and reviewers read the log, with when each job runs next, on Deal Room settings. Notes below |
-| M4.3 | **Reports**: every report and CSV from SQL over the summary columns, plus oversight's read-only role | Oversight reads every report without a refusal |
+| M4.3 | **Reports**: every report and CSV from SQL over the summary columns, plus oversight's read-only role | Oversight reads every report without a refusal **Built 24 Nov 2026, tested by the API and walked by the lead in the browser:** the targets beside the actuals, the funnel's stages kept apart, seven reports by area with the PRD's breakdowns and their CSVs, and the post-summit pack; oversight reads every report and CSV without a refusal, each other role the reports of its own work. Notes below |
 | M4.4 | **Post-summit scope** as a contracted add-on, if decided (paper gap 17) | The setting exists and defaults to off |
 
 **Notes on M4.1, the pipeline, 24 Nov 2026:**
@@ -1197,6 +1197,27 @@ Each milestone from here on builds its feature the same way, as in [architecture
   - All tests pass.
   - **In the browser, as the lead:** the section before any run (the next digest, report and archive) and after one round run on the demo data at Monday 22 Feb, 08:00 (4 owners, 22 open opportunities).
 - **Not yet:** the post-summit pack itself (the export, with M4.3's reports and CSVs); SMS for any of these (the sender ID).
+
+**Notes on M4.3, the reports, 24 Nov 2026:**
+
+- **The page** (`/team/reports`, "Reports" in every Deal Room role's menu): the four targets beside the actuals with their deadlines (150 qualified counterparties by the close of applications, 60 pairs ready on both sides by the summit, 200 booked meetings by its last day, every opportunity tracked to the conversion end; PRD Reporting req. 1); the funnel's stages kept apart: applicants, approved participants, meetings held, active opportunities, commitments signed, funds received (req. 2); then one tab per report this person reads. The report and its breakdown are kept in the address.
+- **The reports** (`GET /v1/reports/:eventId/:report?by=`), one table each, breakdowns as the PRD lists them:
+  - mobilisation (mission, source, who brought the lead, pathway): leads, started, submitted, days to first review
+  - qualification (mission, pathway, reviewer): submitted, in review, information requested, decided, qualified, conditional, referred, declined, Deal Room Ready, days to a decision
+  - verification (pathway, organisation type): applied, verified, NDA signed, KYC to check, declined
+  - matchmaking (mission, sector, ticket band): proposed, approved, introduced, accepted, declined, expired, and how often each side accepts
+  - meetings (day, room, counterparty pathway): proposed, confirmed, held, no-show, cancelled, moved
+  - summit days, one row per day: meetings held, no-shows, outcomes recorded, held without an outcome, sessions, attendances, arrivals at the desk
+  - conversion (owner, mission, sector, month opened): open, each stage, won, lost, overdue, interest expressed, and value promised, committed and received per currency.
+- **Read from the tables**, not the whole Deal Room: each report selects its summary columns and the few record fields it counts (a source, a sector, a decision's date) in SQL (`reports.repo.ts`), and the counting reuses the rules' own definitions (`qualified`, `roleOf`, `matchStage`, `oppOpen`), so a report and the screens behind it agree.
+- **CSV** (`…/:report.csv?by=`, req. 3): the table as shown, its breakdown, its columns, a row per group and the total; UTF-8 with a byte-order mark so Excel opens it as is.
+- **The post-summit pack** (`…/pack.csv`, req. 3): one row per opportunity with each stage date, the close reason, the next action, and each outcome tier's amount, currency and date. The lead's only, as it names each organisation; the archive email (M4.2) and the monthly report now link to the reports.
+- **Who reads what** (req. 5): reviewers the application reports and matchmaking; operations the meetings and the summit days; coordinators matchmaking, meetings, the summit days and conversion; the lead everything and the pack; oversight every report and CSV, figures only. A report outside one's role is refused with the reason.
+- **Tested:**
+  - 6 API tests: oversight reads every report, every breakdown and every CSV without a refusal, and not the pack; each role's reports, and the refusal's words; the figures agree with the records by the rules' own definitions (the funnel, matches accepted, meetings, open opportunities, the targets); every breakdown of every report adds up to its total; the CSV is the table; the pack has one row per opportunity, named.
+  - The roles test now includes Reports for every role. All 544 tests pass.
+  - **In the browser, as the lead:** the targets (82 of 60 ready, met, in green), the funnel, each tab, conversion by owner (the USD 400,000 promised in the M4.1 walk); at 390 px the page doesn't scroll sideways, the table scrolls inside its card with its first column fixed. The downloads were left to the API test, so no file was saved in the walk.
+- **Not yet:** Excel files (CSV only; Excel opens them); room utilisation as a share of open slots; drill-down from a figure to the records behind it, for the roles that may open them.
 
 ### Phase 5: Exhibition (from 22 March 2027)
 

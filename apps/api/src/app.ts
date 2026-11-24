@@ -25,6 +25,7 @@ import { meetingsModule } from "./modules/meetings";
 import { sessionsModule } from "./modules/sessions";
 import { liveModule } from "./modules/live";
 import { pipelineModule } from "./modules/pipeline";
+import { reportsModule } from "./modules/reports";
 import { authModule } from "./modules/auth";
 import { organisersModule } from "./modules/organisers";
 import { platformModule } from "./modules/platform";
@@ -125,6 +126,7 @@ export function createApp({ config, db, mailer, now, storage, mpesa, callbackBas
   const pipeline = pipelineModule({ db, now: rulesNow });
   app.use("/v1/pipeline", pipeline.team);
   app.use("/v1/follow-ups", pipeline.participant);
+  app.use("/v1/reports", reportsModule({ db, now: rulesNow }));
   app.use("/v1/pay", payments.pay);
   const organisers = organisersModule({ db, config, auth: auth.service, storage: files, now: rulesNow, uploadMaxBytes, allowUnscanned });
   app.use("/v1", organisers.routes);
