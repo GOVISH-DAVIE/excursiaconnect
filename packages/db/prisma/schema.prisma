@@ -659,3 +659,20 @@ model File {
   @@index([ownerKind, ownerId])
   @@map("file")
 }
+
+/// One run of a scheduled job (M4.2): the weekly digests, the monthly report, overdue actions, the archive at the
+/// conversion end, document deletion. A run is written in the same transaction as what it did, and the unique key
+/// makes a second run for the same period impossible: each job runs once, and the job log shows when.
+model JobRun {
+  id      Int      @id @default(autoincrement())
+  job     String // weekly_digest | monthly_report | overdue_actions | archive | document_deletion
+  scope   String // the event's id, or "all" for a job across events
+  period  String // the week's Monday, the month, the day, or "once"
+  ranAt   DateTime @default(now()) @map("ran_at") @db.Timestamptz(3)
+  count   Int      @default(0) // how many it sent, deleted or archived
+  summary String // what it did, in words, for the log
+
+  @@unique([job, scope, period])
+  @@index([scope, ranAt(sort: Desc)])
+  @@map("job_run")
+}

@@ -10,6 +10,7 @@ export function dealRoomRoutes(c: DealRoomController): Router {
   const r = Router({ mergeParams: true });
   r.get("/:eventId/team", requireSession({ staff: true }), c.team);
   r.get("/:eventId/settings", requireSession({ staff: true }), c.settings);
+  r.get("/:eventId/jobs", requireSession({ staff: true }), c.jobs);
   r.get("/:eventId/messages", requireSession({ staff: true }), c.messages);
   // the Deal Room at a glance, for anyone on the team (M3.6)
   r.get("/:eventId/overview", requireSession({ staff: true }), c.overview);

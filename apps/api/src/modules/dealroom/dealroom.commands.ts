@@ -23,7 +23,7 @@ import { HttpError } from "../../http/errors";
 import { toInstant } from "../../persistence/time";
 import { coreFromRows, coreToRows } from "../events/events.mapper";
 import { dealRoomFromRows, dealRoomToRows, type DealRoomRows } from "./dealroom.mapper";
-import { freeze, type AuditRow, type Changes, type DealRoomRepo, type EventStored, type ScanRow, type StaffLink } from "./dealroom.repo";
+import { freeze, type AuditRow, type Changes, type DealRoomRepo, type EventStored, type JobRow, type ScanRow, type StaffLink } from "./dealroom.repo";
 
 /** What the Deal Room's rules read beyond the Deal Room: the event's own core records. Its rooms come from the
  *  Deal Room's settings (roomsOf); zones and the programme join when the rules that read them move onto the
@@ -176,7 +176,12 @@ export type Command = {
   at?: Date;
   /** A door's scan, written with the change, once: a second write of its id undoes the change (DuplicateScan). */
   scan?: () => ScanRow;
+  /** A scheduled job's run, written with the change, once per period: a second run undoes itself (DuplicateJob). */
+  job?: () => JobRow;
 };
+
+/** That job already ran for that period: the change it came with is undone. */
+export class DuplicateJob extends Error {}
 
 /** The scan's id was already stored: the change it came with is undone, and the stored scan stands. */
 export class DuplicateScan extends Error {}
@@ -189,7 +194,7 @@ export function createCommands({ repo, now, newId = (p) => `${p}_${randomUUID().
     /** Runs a command; returns the state after it, as committed. */
     run(cmd: Command): Promise<AppState> {
       const scope = cmd.only ? { appId: cmd.only } : undefined;
-      return repo.inEventLock(cmd.eventId, async ({ stored, save, audit, linkStaff, queue, revokeStaff, confirmPayment, moveRetention, recordScan }) => {
+      return repo.inEventLock(cmd.eventId, async ({ stored, save, audit, linkStaff, queue, revokeStaff, confirmPayment, moveRetention, recordScan, recordJob }) => {
         if (!stored) throw new HttpError("not_found", "This event has no Deal Room.");
         const at = nairobiNow(cmd.at ?? now());
         const ctx: Ctx = { now: at, newId, actor: cmd.actor };
@@ -236,6 +241,7 @@ export function createCommands({ repo, now, newId = (p) => `${p}_${randomUUID().
         if (cmd.revoke) await revokeStaff(cmd.revoke);
         if (cmd.payment && !(await confirmPayment(cmd.payment))) throw new HttpError("conflict", "This payment is already settled.");
         if (cmd.scan && !(await recordScan(cmd.scan()))) throw new DuplicateScan();
+        if (cmd.job && !(await recordJob(cmd.job()))) throw new DuplicateJob();
         return state;
       }, scope);
     },

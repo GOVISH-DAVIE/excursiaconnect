@@ -2,7 +2,7 @@
  * The Deal Room team's use cases. Deny by default: the signed-in person must be on this event's Deal Room team; the
  * rules then check their role. Every change goes through runCommand (dealroom.commands.ts).
  */
-import type { ApplicationSummary, AssignReviewerInput, Breakdown, DealRoomOverview, MessageRow, StaffMember, TeamView } from "@excursia/contracts/dealroom";
+import type { ApplicationSummary, AssignReviewerInput, Breakdown, DealRoomOverview, JobLog, MessageRow, StaffMember, TeamView } from "@excursia/contracts/dealroom";
 import type { CheckKycInput, DecideInput, DocumentLink, ReadinessInput, RecommendInput, RequestInfoInput, ReviewView, RfiExpiryInput, SanctionsInput, ScoreInput, VerifyInput, WaiveFeeInput } from "@excursia/contracts/review";
 import type { Action } from "@excursia/domain/core/reducer";
 import { nairobiNow, type Actor } from "@excursia/domain/ctx";
@@ -437,6 +437,38 @@ export function createDealRoomService({ repo, commands, storage, now, allowUnsca
         sessions: { planned: sessions.filter((x) => x.start > at).length, held: sessions.filter((x) => x.end <= at).length, attended: sessions.reduce((n, x) => n + x.attended.length, 0) },
         followUps: { open: opps.filter(oppOpen).length, overdue: opps.filter((o) => oppOverdue(o, at)).length },
         breakdowns: breakdownsOf(dr, eventId, at),
+      };
+    },
+
+    /** The job log (M4.2): the scheduled jobs' runs for this event, and document deletion across all, with when each runs next. */
+    async jobs(session: Resolved, eventId: string): Promise<JobLog> {
+      drCanAny(await staffActor(session, eventId), ["configure", "review", "assign"], "doesn't read the Deal Room's set-up");
+      const stored = await repo.load(eventId);
+      if (!stored) throw new HttpError("not_found", "This event has no Deal Room.");
+      const at = nairobiNow(now());
+      const state = stateOf(eventId, stored, at);
+      const cfg = state.dealRoom.configs[eventId];
+      const end = state.events.find((e) => e.id === eventId)?.endDate ?? cfg.rules.conversionEnd;
+      const runs = await repo.jobRuns(eventId);
+      const archived = state.dealRoom.archivedAt ?? null;
+      // the next Monday and the next 1st at 08:00 after the summit, while tracking runs
+      const nextDay = (from: string, ok: (d: Date) => boolean) => {
+        const d = new Date(`${from}T12:00:00Z`);
+        for (let i = 0; i < 400; i++) {
+          const iso = d.toISOString().slice(0, 10);
+          if (iso > end && ok(d) && `${iso} 08:00` > at) return iso <= cfg.rules.conversionEnd ? `${iso} 08:00` : null;
+          d.setUTCDate(d.getUTCDate() + 1);
+        }
+        return null;
+      };
+      const after = new Date(`${cfg.rules.conversionEnd}T12:00:00Z`);
+      after.setUTCDate(after.getUTCDate() + 1);
+      return {
+        runs: runs.map((r) => ({ job: r.job as JobLog["runs"][number]["job"], period: r.period, ranAt: nairobiNow(r.ranAt), count: r.count, summary: r.summary })),
+        next: archived
+          ? { weeklyDigest: null, monthlyReport: null, archive: null }
+          : { weeklyDigest: nextDay(at.slice(0, 10), (d) => d.getUTCDay() === 1), monthlyReport: nextDay(at.slice(0, 10), (d) => d.getUTCDate() === 1), archive: `${after.toISOString().slice(0, 10)} 00:00` },
+        archivedAt: archived,
       };
     },
 

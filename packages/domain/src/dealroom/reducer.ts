@@ -43,6 +43,7 @@ import { badgeLink, exception, leadOf, note, patchApp, portal, profileLink, send
 import { drConvReducer, playForward, type DrConvAction } from "./conversion";
 import { drMeetReducer, type DrMeetAction } from "./meetings";
 import { drSessionReducer, type DrSessionAction } from "./sessions";
+import { JOB_ACTIONS } from "./conversion";
 
 export type DrAction =
   | DrMeetAction
@@ -189,7 +190,8 @@ export function drReducer(state: AppState, action: DrAction, ctx: Ctx): AppState
   const me = staffOf(dr, ctx.actor);
 
   // after the conversion end date the Deal Room is read-only (DA-8); only the clock and the switcher still move
-  if (dr.archivedAt && action.type !== "dr/clock" && action.type !== "dr/actAs" && action.type !== "dr/retention") return no(ctx, state, "The Deal Room is archived and read-only");
+  // archived: read-only, but the lead may still keep documents longer, and the last month's report still goes (M4.2)
+  if (dr.archivedAt && action.type !== "dr/clock" && action.type !== "dr/actAs" && action.type !== "dr/retention" && action.type !== "dr/monthlyReport") return no(ctx, state, "The Deal Room is archived and read-only");
   if (STAFF_ACTIONS.has(action.type) && !me?.active) return no(ctx, state, "Only active Deal Room staff can do this");
   if (ADMIN_ACTIONS.has(action.type) && ctx.actor?.kind !== "admin") return no(ctx, state, "Only Algotech can do this");
 
@@ -736,7 +738,7 @@ export function drReducer(state: AppState, action: DrAction, ctx: Ctx): AppState
     }
 
     default:
-      if (action.type.startsWith("dr/opp") || action.type === "dr/retention") return drConvReducer(state, action as DrConvAction, ctx);
+      if (action.type.startsWith("dr/opp") || action.type === "dr/retention" || JOB_ACTIONS.has(action.type)) return drConvReducer(state, action as DrConvAction, ctx);
       if (action.type.startsWith("dr/session")) return drSessionReducer(state, action as DrSessionAction, ctx);
       return drMeetReducer(state, action as DrMeetAction, ctx);
   }

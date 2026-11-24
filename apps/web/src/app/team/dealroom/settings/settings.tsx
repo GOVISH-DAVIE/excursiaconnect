@@ -4,10 +4,15 @@
  * The Deal Room's settings, as its lead sets them up: the missions applicants apply under, the tracks within them,
  * when applications open and close, and how long an applicant has to answer a request. Applications open once
  * these are set and the event is live. The rubric is the platform's standard one for now (shown, not edited). And
- * how long the applicants' documents are kept, which only the lead extends, with a reason.
+ * how long the applicants' documents are kept, which only the lead extends, with a reason. After the summit, the
+ * scheduled jobs and their log (M4.2).
  */
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import type { JobLog } from "@excursia/contracts/dealroom";
 import type { DealRoomSettings, DealRoomSettingsInput } from "@excursia/contracts/onboarding";
+import { fmtStamp } from "@excursia/domain/time";
+import { dealRoomApi } from "@/features/dealroom/api";
 import { PageHeader, Section } from "@/components/ui";
 import { useDealRoomSettings, useExtendRetention, useSaveSettings } from "@/features/onboarding/hooks/use-onboarding";
 import { Failed, Gaps, History, Loading } from "../../bits";
@@ -27,6 +32,7 @@ export function Settings({ eventId }: { eventId: string }) {
       <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_340px]">
         <Retention eventId={eventId} r={q.data.retention} />
       </div>
+      <Jobs eventId={eventId} />
     </>
   );
 }
@@ -192,6 +198,85 @@ function Retention({ eventId, r }: { eventId: string; r: DealRoomSettings["reten
         </form>
       ) : (
         <p className="mt-2 text-[13px] text-slate">Only the lead can keep them longer.</p>
+      )}
+    </Section>
+  );
+}
+
+const JOB_NAMES: Record<JobLog["runs"][number]["job"], string> = {
+  weekly_digest: "Weekly digest",
+  monthly_report: "Monthly report and review",
+  overdue_actions: "Overdue next actions",
+  archive: "Archive at the conversion end",
+  document_deletion: "Document deletion at retention",
+};
+const stamp = (s: string | null) => (s ? fmtStamp(s) : "–");
+/** What a run covered, in words: a week, a month, a day. */
+function periodOf(r: JobLog["runs"][number]) {
+  const day = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  if (r.period === "once") return "–";
+  if (r.job === "weekly_digest") return `Week of ${day(r.period)}`;
+  if (r.job === "monthly_report") return new Date(`${r.period}-15T12:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+  return day(r.period);
+}
+
+/**
+ * The scheduled jobs after the summit (M4.2): when each runs next, and every run so far with what it did. A job runs
+ * once for its week, month or day: the log shows each run exactly once.
+ */
+function Jobs({ eventId }: { eventId: string }) {
+  const q = useQuery({ queryKey: ["dealroom", eventId, "jobs"], queryFn: () => dealRoomApi.jobs(eventId), refetchInterval: 60_000 });
+  return (
+    <Section title="Scheduled jobs" className="mt-4">
+      {q.isPending ? (
+        <Loading />
+      ) : q.isError ? (
+        <Failed error={q.error} />
+      ) : (
+        <>
+          {q.data.archivedAt ? (
+            <p className="mb-4 text-[14px] text-slate">Archived {fmtStamp(q.data.archivedAt)}: the Deal Room is read-only, and the jobs after the summit have ended.</p>
+          ) : (
+            <dl className="mb-5 grid gap-x-6 gap-y-3 text-[14px] sm:grid-cols-3">
+              <div>
+                <dt className="text-slate">Next weekly digest</dt>
+                <dd>{q.data.next.weeklyDigest ? stamp(q.data.next.weeklyDigest) : "None: tracking ends first"}</dd>
+              </div>
+              <div>
+                <dt className="text-slate">Next monthly report</dt>
+                <dd>{q.data.next.monthlyReport ? stamp(q.data.next.monthlyReport) : "None: tracking ends first"}</dd>
+              </div>
+              <div>
+                <dt className="text-slate">Archive</dt>
+                <dd>{stamp(q.data.next.archive)}</dd>
+              </div>
+            </dl>
+          )}
+          {q.data.runs.length ? (
+            <table className="w-full text-[14px]">
+              <thead>
+                <tr>
+                  <th className="th">Job</th>
+                  <th className="th">For</th>
+                  <th className="th">Ran</th>
+                  <th className="th">What it did</th>
+                </tr>
+              </thead>
+              <tbody>
+                {q.data.runs.map((r, i) => (
+                  <tr key={i}>
+                    <td className="td font-medium">{JOB_NAMES[r.job]}</td>
+                    <td className="td whitespace-nowrap">{periodOf(r)}</td>
+                    <td className="td whitespace-nowrap">{fmtStamp(r.ranAt)}</td>
+                    <td className="td">{r.summary}{r.count > 1 && r.job !== "weekly_digest" && r.job !== "monthly_report" ? ` (${r.count})` : ""}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p className="text-[14px] text-slate">No job has run yet. They start the Monday after the summit.</p>
+          )}
+        </>
       )}
     </Section>
   );

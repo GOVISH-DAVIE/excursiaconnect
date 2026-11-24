@@ -114,6 +114,11 @@ export function createDealRoomController(service: DealRoomService) {
       res.set("Cache-Control", "private, no-store").json(await service.settings(sessionOf(res), eventId));
     }) satisfies RequestHandler,
 
+    jobs: (async (req, res) => {
+      const { eventId } = EventParams.parse(req.params);
+      res.set("Cache-Control", "private, no-store").json(await service.jobs(sessionOf(res), eventId));
+    }) satisfies RequestHandler,
+
     saveSettings: (async (req, res) => {
       const { eventId } = EventParams.parse(req.params);
       res.json(await service.saveSettings(sessionOf(res), eventId, DealRoomSettingsInput.parse(req.body), ip(req)));

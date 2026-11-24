@@ -1153,10 +1153,50 @@ Each milestone from here on builds its feature the same way, as in [architecture
 
 | # | Milestone | Done when |
 | --- | --- | --- |
-| M4.1 | **Pipeline and opportunities** from the summary columns; participant updates; outcomes in five tiers | The pipeline on production matches its records |
-| M4.2 | **Jobs**: weekly digests, monthly review, overdue actions, archive at the conversion end, document deletion at retention | Each job runs once and on time, visible in the job log |
+| M4.1 | **Pipeline and opportunities** from the summary columns; participant updates; outcomes in five tiers | The pipeline on production matches its records **Built 24 Nov 2026, tested by the API and walked by the lead in the browser:** the pipeline reads the opportunity table's own columns and matches its records one by one; owners work each record through the rules, each refusal with its reason; the lead and coordinators see it all, review it monthly and reassign; participants answer the team's requests from their own page; records are read-only after the conversion end date. On production once M1.5 is. Notes below |
+| M4.2 | **Jobs**: weekly digests, monthly review, overdue actions, archive at the conversion end, document deletion at retention | Each job runs once and on time, visible in the job log **Built 24 Nov 2026:** the worker runs each job through the rules under the event's lock, and writes its run to a new job log in the same transaction, keyed by job, event and period, so a second run is impossible; the lead and reviewers read the log, with when each job runs next, on Deal Room settings. Notes below |
 | M4.3 | **Reports**: every report and CSV from SQL over the summary columns, plus oversight's read-only role | Oversight reads every report without a refusal |
 | M4.4 | **Post-summit scope** as a contracted add-on, if decided (paper gap 17) | The setting exists and defaults to off |
+
+**Notes on M4.1, the pipeline, 24 Nov 2026:**
+
+- **Who sees what:** the lead and coordinators see every opportunity (with "Mine" to narrow it), review the open ones each month and reassign them. A reviewer sees the ones they own. Operations hands each one to an owner on the day and doesn't see the pipeline; oversight reads it in the reports (M4.3). The menu has "Pipeline" for the lead, reviewers and coordinators, and the roles test holds the API to it.
+- **The list** (`GET /v1/pipeline/:eventId`) reads `dr_opportunity` (owner, stage, closed, and a new `due` column, the next action's date, filled for the records already stored) and only the matches, applications and staff those rows name, not the whole Deal Room. It shows the stage, the newest outcome tier, the next action and its date (overdue in red), whether it stalled for 30 days, which side the team is waiting on, and whether it was reviewed this month.
+  - **Value**, at the stage it is evidenced, per currency, never added together (PRD Conversion req. 4): sought (asks of open ones), promised (indicative), committed (signed or approved), received.
+  - **The monthly review:** the lead or a coordinator ticks open ones and marks them reviewed; each record logs it, once a month.
+- **One opportunity** (`/team/pipeline/:id`): the pair and the seeker's ask, the meeting it came from, the next action, the five stages with the date and evidence of each, the outcomes in their tiers, the owner's notes and both sides' replies, the reviews and the history. Its owner or the lead:
+  - sets the next action and its date (today or later)
+  - moves the stage with its evidence (Diligence: a note or a data request; Negotiation: a term sheet or proposal; won only once a signed commitment is recorded)
+  - records an outcome: an expression of interest, an indicative commitment (an amount if named), a signed commitment (amount, currency, pathway), approved but not disbursed, deployed; dated, with its evidence, never in the future
+  - adds a note, asks either side for an update by email, and closes it as lost with a reason from the list and a note
+  - the lead and coordinators reassign it, with a reason, to the lead, a reviewer or a coordinator.
+- **The rules** (`domain dealroom/conversion.ts`) now say why they refuse, as the meetings and sessions do, instead of leaving the record unchanged in silence. A participant answers only for their own side. After the event's conversion end date every record is read-only (PRD Conversion req. 7), for the team and the participants.
+- **Participants** (`/e/:slug/deal-room/follow-ups`, `GET /v1/follow-ups/:slug`): once a meeting of theirs opened a follow-up, a "Follow-ups" page joins their navigation, with a count of requests to answer. Each shows who it is with, when they met, the team's requests and what they sent; they reply there. The reply is attached to the record, the open request is answered and the owner is told; the stage stays the owner's. They never see the stage, the team's notes or the other side's replies (PRD Confidentiality, tier 4).
+- **Emails:** a request for an update links the participant to their follow-ups; a participant's update, a reassignment and the weekly digest link the team to the opportunity or the pipeline.
+- **Tested:**
+  - 7 rule tests: who works a record, each stage's evidence, each tier's needs and won after a signed commitment, the next action and closing, reassigning, a participant's own side and their reply, read-only after the conversion end.
+  - 6 API tests: the list matches its records one by one, and its columns agree with the records; who sees all, their own or none; an owner's changes with their refusals and the due column in step; the monthly review once a month; a participant asked for an update answers and never sees the stage or the team's notes; read-only after the conversion end.
+  - All 530 tests pass.
+  - **In the browser, as the lead:** the list with its value and filters; one opportunity refused a move to Diligence without evidence, then moved with it; an indicative commitment of USD 400,000 recorded on its own line; both sides asked for an update, and the list then showed "Waiting on the seeker" and "Waiting on the provider" and USD 400k promised. At 390 px the list stacks with no sideways scroll.
+- **Not yet:** a participant's reply walked in the browser (it needs a participant signed in; the API test covers it); documents attached to an outcome or an update (the evidence is written for now); the weekly digest and the monthly report as jobs on the server (M4.2); the pipeline's reports and CSVs, and oversight's view of them (M4.3).
+
+**Notes on M4.2, the scheduled jobs, 24 Nov 2026:**
+
+- **The jobs**, from the worker's minute round, for every event whose summit has ended (`pipeline.jobs.ts`; the rules in `domain dealroom/conversion.ts`, run as the system only):
+  - **weekly digest:** Mondays at 08:00 Nairobi time, after the summit's last day and up to the conversion end, each owner of open opportunities gets theirs (open, and how many overdue). Only the latest Monday: a worker that was down sends one digest, not one per missed week.
+  - **monthly report and review:** on the 1st at 08:00, the lead gets the month just ended (open, overdue, won, lost) and the review to do. The last one goes on the 1st after the conversion end, for its last month, although the Deal Room is archived by then.
+  - **overdue actions:** from 08:00 on the day after a next action's date, its owner is told once; the record keeps the date it told them about (`overdueTold`), so a new next action that passes is told again, and the same one never twice.
+  - **archive:** the day after the conversion end the Deal Room is archived: read-only for everyone (the rules refuse every change but the lead's retention extension and that last report), logged in the admin log, and the post-summit pack email goes to the lead. Before, only the prototype's demo clock did this.
+  - **document deletion at retention:** the worker's existing minute purge (M1.2) now adds its deletions to the day's row in the job log.
+- **Once, by construction:** each run writes a `job_run` row (job, event, period: the week's Monday, the month, the day or "once") in the same transaction as its emails and changes. The key is unique, so a second worker, a second round or a retry can't run it again for the same period; its writes are undone with it. A digest with no open opportunity is logged as such, so it isn't retried every minute. Overdue notices and deletions add up on the day's row. Each run is stamped with the rules' clock.
+- **The job log:** `GET /v1/dealroom/:eventId/jobs` (the lead and reviewers, who read the set-up) and a "Scheduled jobs" section on Deal Room settings: when the next digest, the next report and the archive are due, then every run with what it covered and what it did. Once archived, it says so.
+- **Emails:** the digest and the monthly report link to the pipeline; an overdue notice to the opportunity; the archive email to the pipeline until the export arrives with M4.3.
+- **Tested:**
+  - 2 rule tests: when the digest and the report are due, to the minute, inside the window only.
+  - 6 database tests through the worker's round: nothing during the summit or before 08:00 on the first Monday; the digest at 08:00 to each owner, once, logged once; the monthly report on the 1st, once; each owner told once of each overdue next action; archived once the day after the conversion end, then read-only through the API, with the last month's report still sent; the lead reads the log and a coordinator doesn't.
+  - All tests pass.
+  - **In the browser, as the lead:** the section before any run (the next digest, report and archive) and after one round run on the demo data at Monday 22 Feb, 08:00 (4 owners, 22 open opportunities).
+- **Not yet:** the post-summit pack itself (the export, with M4.3's reports and CSVs); SMS for any of these (the sender ID).
 
 ### Phase 5: Exhibition (from 22 March 2027)
 

@@ -1,7 +1,8 @@
 /**
  * The worker process (deploy.md, excursia-worker), as the worker database role, every few seconds: sends the
  * outbox, scans new uploads for viruses, deletes files past their retention date, confirms M-Pesa payments with
- * Daraja and settles them, sends the fee's one reminder, and tells both sides of an introduction that expired. Stops cleanly on SIGTERM, finishing the batch in hand.
+ * Daraja and settles them, sends the fee's one reminder, and tells both sides of an introduction that expired. After
+ * the summit: the weekly digests, the monthly report, overdue actions and the archive, each logged once (M4.2). Stops cleanly on SIGTERM, finishing the batch in hand.
  */
 import { createDb } from "@excursia/db";
 import { loadConfig } from "./config";
@@ -14,9 +15,11 @@ import { createOutboxService } from "./modules/outbox/outbox.service";
 import { introLapses } from "./modules/matching";
 import { meetingJobs } from "./modules/meetings";
 import { dailyReports } from "./modules/live";
+import { conversionJobs, logJob } from "./modules/pipeline";
 import { paymentsService } from "./modules/payments";
 import { mpesaFor } from "./payments/mpesa";
 import { rulesClock } from "./clock";
+import { nairobiNow } from "@excursia/domain/ctx";
 import { clamdScanner, testScanner } from "./scan/scanner";
 import { deriveKeys } from "./security/secrets";
 import { createLocalStorage, uploadsDir } from "./storage/local";
@@ -33,6 +36,7 @@ const payments = paymentsService({ db, now: rulesClock(config), mpesa, callbackB
 const lapses = introLapses({ db, now: rulesClock(config) });
 const meetings = meetingJobs({ db, now: rulesClock(config) });
 const reports = dailyReports({ db, now: rulesClock(config) });
+const conversion = conversionJobs({ db, now: rulesClock(config) });
 /** Fee reminders are due by the day: looking every ten minutes is plenty. */
 const REMIND_EVERY_MS = 10 * 60_000;
 let remindedAt = 0;
@@ -74,7 +78,12 @@ async function tick() {
     if (Date.now() - purgedAt > PURGE_EVERY_MS) {
       purgedAt = Date.now();
       const n = await files.purge();
-      if (n) console.log(`[worker] retention: ${n} file${n === 1 ? "" : "s"} deleted`);
+      if (n) {
+        console.log(`[worker] retention: ${n} file${n === 1 ? "" : "s"} deleted`);
+        // the day's deletions, added up in the job log (M4.2)
+        const when = rulesClock(config)();
+        await logJob(db, { job: "document_deletion", scope: "all", period: nairobiNow(when).slice(0, 10), count: n, summary: "Documents deleted at their retention date", ranAt: when }, true);
+      }
     }
   } catch (e) {
     console.error("[worker] file batch failed", e);
@@ -108,6 +117,9 @@ async function tick() {
       // each summit evening's report to the lead goes at 19:00, once: the same minute's round looks for it
       const r = await reports();
       if (r) console.log(`[worker] the daily Deal Room report went to ${r} lead${r === 1 ? "" : "s"}`);
+      // after the summit: the weekly digests, the monthly report, overdue actions and the archive, each once (M4.2)
+      const c = await conversion();
+      if (c.digests || c.reports || c.overdue || c.archived) console.log(`[worker] after the summit: ${c.digests} digest(s), ${c.reports} monthly report(s), ${c.overdue} overdue notice(s), ${c.archived} archived`);
     }
   } catch (e) {
     console.error("[worker] meetings round failed", e);

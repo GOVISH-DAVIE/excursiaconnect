@@ -90,3 +90,14 @@ export const DealRoomOverview = z.object({
   breakdowns: z.record(z.enum(["applications", "participants", "matching", "meetings", "sessions", "followUps"]), z.array(Breakdown)),
 });
 export type DealRoomOverview = z.infer<typeof DealRoomOverview>;
+
+/**
+ * The job log (M4.2): each run of the scheduled jobs after the summit, newest first, with what it did, and when each
+ * runs next. For the lead and the reviewers, who read the Deal Room's set-up.
+ */
+export const JobLog = z.object({
+  runs: z.array(z.object({ job: z.enum(["weekly_digest", "monthly_report", "overdue_actions", "archive", "document_deletion"]), period: z.string(), ranAt: z.string(), count: z.number(), summary: z.string() })),
+  next: z.object({ weeklyDigest: z.string().nullable(), monthlyReport: z.string().nullable(), archive: z.string().nullable() }),
+  archivedAt: z.string().nullable(),
+});
+export type JobLog = z.infer<typeof JobLog>;

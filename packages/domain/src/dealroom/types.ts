@@ -398,6 +398,8 @@ export interface DrOpportunity {
   requests: { id: string; to: "seeker" | "provider"; at: string; by: string; answeredAt?: string }[];
   reviews: { month: string; by: string; at: string; note: string }[];
   closed?: { reason: CloseReason; note: string; by: string; at: string };
+  /** The due date its owner was last told had passed (M4.2): told once per next action. */
+  overdueTold?: string;
   history: DrHistory[];
 }
 

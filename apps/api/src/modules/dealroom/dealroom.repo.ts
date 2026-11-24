@@ -40,6 +40,9 @@ export type Changes = {
   core: { tiers: { upsert: CoreRows["tiers"] }; delegates: { upsert: CoreRows["delegates"] }; badges: { upsert: CoreRows["badges"]; remove: string[] } };
 };
 
+/** One run of a scheduled job, for the job log (M4.2). */
+export type JobRow = { job: string; scope: string; period: string; count: number; summary: string; ranAt: Date };
+
 /** A scan at a room's door, as the `scan` table keeps it (scanning.repo.ts keeps the desk's). */
 export type ScanRow = { id: string; deviceId: string; userId: string; post: string; code: string; delegateId: string | null; verdict: string; reason: string; at: Date; offline: boolean };
 
@@ -237,6 +240,7 @@ export function createDealRoomRepo(db: Db) {
         confirmPayment: (p: { id: string; receipt: string; raw: object }) => Promise<boolean>;
         moveRetention: (until: Date) => Promise<number>;
         recordScan: (row: ScanRow) => Promise<boolean>;
+        recordJob: (row: JobRow) => Promise<boolean>;
       }) => Promise<T>,
       scope?: { appId: string },
     ): Promise<T> {
@@ -282,6 +286,10 @@ export function createDealRoomRepo(db: Db) {
               (await tx.$executeRaw`INSERT INTO scan (id, event_id, device_id, user_id, post, code, delegate_id, verdict, reason, scanned_at, offline)
                 VALUES (${r.id}, ${eventId}, ${r.deviceId}, ${r.userId}, ${r.post}, ${r.code}, ${r.delegateId}, ${r.verdict}, ${r.reason}, ${r.at}, ${r.offline})
                 ON CONFLICT (id) DO NOTHING`) === 1,
+            // a scheduled job's run, written with what it did: false when that job already ran for that period (M4.2)
+            recordJob: async (j) =>
+              (await tx.$executeRaw`INSERT INTO job_run (job, scope, period, count, summary, ran_at) VALUES (${j.job}, ${j.scope}, ${j.period}, ${j.count}, ${j.summary}, ${j.ranAt})
+                ON CONFLICT (job, scope, period) DO NOTHING`) === 1,
             queue: async (notes) => {
               if (notes.length)
                 await tx.outboxMessage.createMany({
@@ -355,6 +363,8 @@ export function createDealRoomRepo(db: Db) {
     /** Opening a document is recorded, like every change. */
     audit: (row: AuditRow) => db.auditEntry.create({ data: row }),
 
+    /** The job log for an event, with document deletion across all events: the latest 60 runs (M4.2). */
+    jobRuns: (eventId: string) => db.jobRun.findMany({ where: { scope: { in: [eventId, "all"] } }, orderBy: { ranAt: "desc" }, take: 60 }),
     auditFor: (entity: string, entityId: string) => db.auditEntry.findMany({ where: { entity, entityId }, orderBy: { at: "asc" } }),
   };
 }

@@ -12,3 +12,5 @@ export function pipelineModule(deps: { db: Db; now: () => Date }) {
   const service = createPipelineService({ repo: createPipelineRepo(deps.db), drRepo, commands: createCommands({ repo: drRepo, now: deps.now }), now: deps.now });
   return pipelineRoutes(createPipelineController(service));
 }
+
+export { conversionJobs, logJob } from "./pipeline.jobs";

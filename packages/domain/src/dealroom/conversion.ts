@@ -28,7 +28,59 @@ export type DrConvAction =
   | { type: "dr/oppReview"; oppIds: string[]; note: string }
   | { type: "dr/oppRequest"; oppId: string; to: ("seeker" | "provider")[] }
   | { type: "dr/oppReply"; oppId: string; side: "seeker" | "provider"; text: string; doc?: DrDocument }
-  | { type: "dr/retention"; eventId: string; months: number; reason: string };
+  | { type: "dr/retention"; eventId: string; months: number; reason: string }
+  /* the server's scheduled jobs after the summit (M4.2): each runs once for its period, from the worker */
+  | { type: "dr/weeklyDigest"; eventId: string; week: string }
+  | { type: "dr/monthlyReport"; eventId: string; month: string }
+  | { type: "dr/overdueNotice"; oppId: string }
+  | { type: "dr/archive"; eventId: string };
+
+/** The scheduled jobs' actions: only the system runs them. */
+export const JOB_ACTIONS = new Set<string>(["dr/weeklyDigest", "dr/monthlyReport", "dr/overdueNotice", "dr/archive"]);
+type JobAction = Extract<DrConvAction, { type: "dr/weeklyDigest" | "dr/monthlyReport" | "dr/overdueNotice" | "dr/archive" }>;
+const isJob = (a: DrConvAction): a is JobAction => JOB_ACTIONS.has(a.type);
+
+/* ---------- when each job is due (M4.2): pure, so the worker and the rules agree ---------- */
+
+/** Jobs go at this time of day, Nairobi time: the weekly digest on Mondays, the monthly report on the 1st. */
+export const JOBS_AT = "08:00";
+const addDays = (d: string, n: number) => new Date(new Date(`${d}T12:00:00Z`).getTime() + n * 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * The week whose digest is due now: the Monday of the latest Monday 08:00 that has passed, after the summit's last day
+ * and up to the conversion end. Only the latest: a worker that was down sends one digest, not one per missed week.
+ */
+export function digestWeek(eventEnd: string, conversionEnd: string, now: string): string | undefined {
+  const today = now.slice(0, 10);
+  let monday = today;
+  while (new Date(`${monday}T12:00:00Z`).getUTCDay() !== 1) monday = addDays(monday, -1);
+  if (`${monday} ${JOBS_AT}` > now) monday = addDays(monday, -7);
+  return monday > eventEnd && monday <= conversionEnd ? monday : undefined;
+}
+
+/**
+ * The month whose report is due now: on the 1st at 08:00, the month just ended, once the summit is over and while
+ * tracking runs, and once more on the 1st after the conversion end for its last month (PRD Reporting req. 4).
+ */
+export function reportMonth(eventEnd: string, conversionEnd: string, now: string): string | undefined {
+  const thisFirst = `${now.slice(0, 7)}-01`;
+  const sentOn = `${thisFirst} ${JOBS_AT}` <= now ? thisFirst : `${monthOf(now, -1)}-01`;
+  const month = monthOf(sentOn, -1);
+  return sentOn > eventEnd && month >= eventEnd.slice(0, 7) && month <= conversionEnd.slice(0, 7) ? month : undefined;
+}
+/** The month `n` months from the one `d` falls in, as "YYYY-MM". */
+const monthOf = (d: string, n: number) => {
+  const x = new Date(`${d.slice(0, 7)}-15T12:00:00Z`);
+  x.setUTCMonth(x.getUTCMonth() + n);
+  return x.toISOString().slice(0, 7);
+};
+
+/** Open opportunities whose next action has passed and whose owner hasn't been told for that date, from 08:00 on. */
+export const overdueToTell = (dr: DealRoomState, eventId: string, now: string) =>
+  now.slice(11, 16) < JOBS_AT ? [] : dr.opportunities.filter((o) => o.eventId === eventId && oppOverdue(o, now) && o.overdueTold !== o.due);
+
+/** Whether tracking has ended and the Deal Room is still open: it is archived the day after the conversion end. */
+export const archiveDue = (dr: DealRoomState, eventId: string, now: string) => !dr.archivedAt && !!dr.configs[eventId] && now.slice(0, 10) > dr.configs[eventId].rules.conversionEnd;
 
 const MONTH = (ym: string) => new Date(ym + "-15T12:00:00Z").toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 
@@ -147,6 +199,52 @@ export function drConvReducer(state: AppState, action: DrConvAction, ctx: Ctx): 
   const dr = state.dealRoom;
   const at = ctx.now;
   const me = staffOf(dr, ctx.actor);
+
+  // the scheduled jobs (M4.2): the worker runs each once for its period, under the event's lock
+  if (isJob(action)) {
+    if (ctx.actor?.kind !== "system") return no(ctx, state, "Scheduled jobs are run by the system");
+    if (action.type === "dr/overdueNotice") {
+      const o = dr.opportunities.find((x) => x.id === action.oppId);
+      if (!o) return no(ctx, state, "No such opportunity");
+      if (!overdueToTell(dr, o.eventId, at).some((x) => x.id === o.id)) return no(ctx, state, "Nothing overdue to tell");
+      const { seeker, provider } = oppParties(dr, o);
+      let next = patchOpp(dr, o.id, (y) => ({ ...y, overdueTold: y.due }));
+      next = send(ctx, next, o.eventId, o.owner, `A next action is overdue: ${seeker?.org.name ?? "a seeker"} with ${provider?.org.name ?? "a provider"}, due ${o.due}`, `/dealroom/opportunities/${o.id}`, "Email");
+      return withDr(state, next);
+    }
+    const c = dr.configs[action.eventId];
+    const ev = state.events.find((e) => e.id === c?.eventId);
+    if (!c || !ev) return no(ctx, state, "No Deal Room for this event");
+    const open = dr.opportunities.filter((o) => o.eventId === c.eventId && oppOpen(o));
+    if (action.type === "dr/weeklyDigest") {
+      if (digestWeek(ev.endDate, c.rules.conversionEnd, at) !== action.week) return no(ctx, state, "This week's digest isn't due");
+      const owners = [...new Set(open.map((o) => o.owner))];
+      if (!owners.length) return no(ctx, state, "No open opportunity to digest");
+      let next = dr;
+      for (const owner of owners) {
+        const mine = open.filter((o) => o.owner === owner);
+        const late = mine.filter((o) => oppOverdue(o, at)).length;
+        next = send(ctx, next, c.eventId, owner, `Weekly digest, ${Number(action.week.slice(8))} ${MONTH(action.week.slice(0, 7)).split(" ")[0]}: ${mine.length} open opportunit${mine.length === 1 ? "y" : "ies"}, ${late} overdue`, "/dealroom/opportunities", "Email");
+      }
+      return withDr(state, next);
+    }
+    if (action.type === "dr/monthlyReport") {
+      if (reportMonth(ev.endDate, c.rules.conversionEnd, at) !== action.month) return no(ctx, state, "This month's report isn't due");
+      const all = dr.opportunities.filter((o) => o.eventId === c.eventId);
+      const won = all.filter((o) => o.stage === "Closed – won").length;
+      const lost = all.filter((o) => o.closed).length;
+      const late = open.filter((o) => oppOverdue(o, at)).length;
+      const subject = `Monthly conversion report, ${MONTH(action.month)}: ${open.length} open (${late} overdue), ${won} won, ${lost} lost. Review the open ones for ${MONTH(at.slice(0, 7))}`;
+      return withDr(state, send(ctx, dr, c.eventId, leadOf(dr, c.eventId), subject, "/dealroom/opportunities", "Email"));
+    }
+    // the archive: tracking ended; the Deal Room becomes read-only and the post-summit pack goes to the lead (DA-8)
+    if (!archiveDue(dr, c.eventId, at)) return no(ctx, state, dr.archivedAt ? "The Deal Room is archived already" : "Tracking hasn't ended yet");
+    const archivedAt = `${c.rules.conversionEnd} 23:59`;
+    const what = `Archived at the conversion end: tracking ended on ${c.rules.conversionEnd}, ${open.length} opportunit${open.length === 1 ? "y" : "ies"} still open`;
+    let next: DealRoomState = { ...dr, archivedAt, adminLog: [{ at, by: "system", what }, ...dr.adminLog] };
+    next = send(ctx, next, c.eventId, leadOf(next, c.eventId), "The Deal Room is archived: the post-summit pack is ready", "/dealroom/opportunities?tab=Export", "Email");
+    return withDr(state, next);
+  }
 
   if (action.type === "dr/retention") {
     // documents are deleted retentionMonths after the conversion end, unless the lead extends it with a reason (PRD)
