@@ -297,7 +297,8 @@ export function drReducer(state: AppState, action: DrAction, ctx: Ctx): AppState
 
     case "dr/assign": {
       if (!drCan(me, "assign")) return no(ctx, state, "Your role cannot assign reviewers");
-      const to = dr.staff.find((s) => s.id === action.staffId && s.active && s.role !== "Operations");
+      // only someone whose role reviews: a coordinator or oversight given one couldn't open it (M3.6)
+      const to = dr.staff.find((s) => s.id === action.staffId && s.active && drCan(s, "review"));
       if (!to) return no(ctx, state, "That person cannot review applications");
       for (const id of action.appIds) dr = patchApp(dr, id, (a) => note({ ...a, assignee: to.id }, me!.id, `Assigned to ${to.name}`, at));
       return withDr(state, dr);

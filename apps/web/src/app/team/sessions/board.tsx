@@ -123,6 +123,9 @@ function PlanForm({ eventId, b, day, session, onDone }: { eventId: string; b: Se
   const hosts = b.candidates.filter((c) => info.hostKind === "none" || c.hosts.includes(info.hostKind));
   const mutation = session ? act.update : act.plan;
   const input: SessionInput = { format, title, start: `${date} ${start}`, end: `${date} ${end}`, roomId, host: host || null, track: track || null };
+  // a refusal is about what was sent: once the form changes, it no longer applies
+  const tried = session ? act.update.variables?.input : act.plan.variables;
+  const refused = mutation.error && JSON.stringify(tried) === JSON.stringify(input) ? mutation.error : null;
   const submit = () => (session ? act.update.mutate({ sessionId: session.id, input }, { onSuccess: () => onDone() }) : act.plan.mutate(input, { onSuccess: (row) => onDone(row.id) }));
   const form = (
       <form
@@ -204,9 +207,9 @@ function PlanForm({ eventId, b, day, session, onDone }: { eventId: string; b: Se
           </select>
         </label>
         <p className="text-[13px] text-slate sm:col-span-2 lg:col-span-4">{info.what}</p>
-        {mutation.error && (
+        {refused && (
           <p role="alert" className="rounded-md bg-bad-50 px-3 py-2 text-[14px] text-bad sm:col-span-2 lg:col-span-4">
-            {mutation.error.message}
+            {refused.message}
           </p>
         )}
         <div className="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-4">

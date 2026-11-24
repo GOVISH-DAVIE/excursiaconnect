@@ -272,6 +272,8 @@ function Arrived({ label, at }: { label: string; at: string | null }) {
 /** One meeting: who, whether they are in, and the one tap for what comes next. */
 function Actions({ eventId, day, b, m, waiting, record }: { eventId: string; day: string | null; b: LiveBoard; m: LiveMeeting; waiting?: OfflineRecord; record: (meetingId: string, input: OutcomeEntry) => void }) {
   const act = useLiveActions(eventId, day, record);
+  // a no-show's slot just offered: to whom, and when and where they now meet
+  const [offered, setOffered] = useState<{ with: string; at: string | null } | null>(null);
   const recorded = m.status === "Held" || m.status === "No-show";
   const [paper, setPaper] = useState<string | null>(null);
   const [attendance, setAttendance] = useState<"Held" | "No-show">(!m.seeker.arrived || !m.provider.arrived ? (m.flag?.kind === "no-show" ? "No-show" : "Held") : "Held");
@@ -447,6 +449,12 @@ function Actions({ eventId, day, b, m, waiting, record }: { eventId: string; day
         </form>
       )}
 
+      {offered && act.refill.isSuccess && act.refill.variables?.meetingId === m.id && (
+        <p className="mt-4 rounded-md bg-ok-50 px-3 py-2.5 text-[14px] text-ok" role="status">
+          {offered.at ? `Offered: ${offered.with}, ${offered.at}. Both still confirm.` : `Offered to ${offered.with}. Both still confirm.`}
+        </p>
+      )}
+
       {m.status === "No-show" && m.refill.length > 0 && (
         <div className="mt-4 border-t border-line pt-4">
           <h3 className="text-[15px] font-medium">Offer this slot</h3>
@@ -456,7 +464,23 @@ function Actions({ eventId, day, b, m, waiting, record }: { eventId: string; day
               <li key={x.matchId} className="flex items-center justify-between gap-2 text-[14px]">
                 {x.with}
                 {m.can.refill ? (
-                  <button className="btn-secondary btn-sm" disabled={act.refill.isPending} onClick={() => act.refill.mutate({ meetingId: m.id, matchId: x.matchId })}>
+                  <button
+                    className="btn-secondary btn-sm"
+                    disabled={act.refill.isPending}
+                    onClick={() =>
+                      act.refill.mutate(
+                        { meetingId: m.id, matchId: x.matchId },
+                        {
+                          // say where the pair now meets: the newest proposal with them on the new board
+                          onSuccess: (next) => {
+                            const came = [m.seeker.id, m.provider.id];
+                            const booked = next?.meetings.filter((y) => y.status === "Proposed" && (y.seeker.org === x.with || y.provider.org === x.with) && (came.includes(y.seeker.id) || came.includes(y.provider.id))).at(-1);
+                            setOffered({ with: x.with, at: booked ? `${booked.start.slice(11)}, ${booked.where}` : null });
+                          },
+                        },
+                      )
+                    }
+                  >
                     Offer it
                   </button>
                 ) : (

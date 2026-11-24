@@ -31,7 +31,7 @@ export function DeskScanners({ eventId }: { eventId: string }) {
     <>
       <PageHeader
         title="Desk scanners"
-        kicker={`${v.event.name}: the tablets and phones that check participants in at the Deal Room desk. Each of the desk team signs in on them with their own PIN.`}
+        kicker={`${v.event.name}: the tablets and phones that check participants in at the Deal Room desk and scan them in at the room doors. Each of the desk team signs in on them with their own PIN.`}
         actions={
           here ? (
             <Link href="/desk" className="btn-primary">

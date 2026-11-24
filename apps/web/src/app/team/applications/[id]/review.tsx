@@ -106,7 +106,7 @@ export function Review({ eventId, appId }: { eventId: string; appId: string }) {
       {["Lead", "Invited", "Draft"].includes(app.status) && <Banner tone="mute">The applicant is still drafting. Nothing is reviewed until it is submitted.</Banner>}
       {second && (
         <Banner tone="warn">
-          {staffName(ctx.dr as DealRoomState, second.by)} decided <b className="font-medium">{second.decision}</b> on {fmtStamp(second.at)}: &ldquo;{second.reason}&rdquo;. It takes effect, and the applicant is told, when a second, different decider confirms.{" "}
+          {staffName(ctx.dr as DealRoomState, second.by)} decided <b className="font-medium">{second.decision}</b> on {fmtStamp(second.at)}: &ldquo;{second.reason.replace(/[.!?]+$/, "")}&rdquo;. It takes effect, and the applicant is told, when a second, different decider confirms.{" "}
           {v.can.decide && v.me.id !== second.by ? (
             <button className="btn-primary btn-sm ml-2" disabled={action.isPending} onClick={() => ctx.act({ kind: "confirmSecond" })}>
               Confirm as second decider

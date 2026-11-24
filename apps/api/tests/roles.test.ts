@@ -50,7 +50,7 @@ const EXPECTED: Record<keyof typeof STAFF, string[]> = {
   reviewer: ["/team/overview", "/team/applications", "/team/matching", "/team/sessions", "/team/live", "/team/messages", "/team/dealroom/settings"],
   operations: ["/team/overview", "/team/meetings", "/team/sessions", "/team/live", "/team/messages", "/team/desk"],
   coordinator: ["/team/overview", "/team/matching", "/team/meetings", "/team/sessions", "/team/live", "/team/messages", "/team/desk"],
-  oversight: ["/team/overview", "/team/messages"],
+  oversight: ["/team/overview"],
 };
 
 /** The screen an emailed link opens: one application or pair opens on its list's screen. */
@@ -124,9 +124,22 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("every role, walked through", ()
     const o = DealRoomOverview.parse((await get(SCREENS["/team/overview"], STAFF.oversight)).json);
     expect(o.event.id).toBe(EV);
     expect(o.applications.submitted).toBeGreaterThan(0);
-    // nothing in it names a person, an organisation or an amount
-    const strings = JSON.stringify(o).match(/"[^"]*"/g)!.filter((s) => !/^"[a-zA-Z]+"$/.test(s));
-    expect(strings.sort()).toEqual([`"${o.event.name}"`, `"${o.event.now}"`, `"${EV}"`].sort());
+    // nothing in it names an organisation, a person or a reference, and it carries no amount
+    const text = JSON.stringify(o);
+    const names = [...dr.apps.flatMap((a) => [a.org.name, a.ref, a.contact?.name, a.contact?.email]), ...dr.staff.map((x) => x.name)].filter((x): x is string => !!x && x.length > 3);
+    expect(names.filter((n) => text.includes(n))).toEqual([]);
+    expect(text).not.toMatch(/amount|KES|USD/i);
+    // every area breaks down, and a sector or a country never shows a group small enough to point to one organisation
+    expect(Object.keys(o.breakdowns).sort()).toEqual(["applications", "followUps", "matching", "meetings", "participants", "sessions"]);
+    for (const b of o.breakdowns.participants.filter((x) => /^(Sector|Country)/.test(x.by))) for (const r of b.rows) if (r.label !== "Other") expect(r.count).toBeGreaterThanOrEqual(3);
+    // each breakdown adds up to what it breaks down
+    const total = (by: string, area: keyof typeof o.breakdowns) => o.breakdowns[area].find((x) => x.by === by)!.rows.reduce((n, r) => n + r.count, 0);
+    expect(total("Pathway", "applications")).toBe(o.applications.started);
+  });
+
+  test("oversight doesn't read the Deal Room's emails; the rest of the team does", async () => {
+    expect((await get(SCREENS["/team/messages"], STAFF.oversight)).status).toBe(403);
+    for (const id of [STAFF.lead, STAFF.reviewer, STAFF.operations, STAFF.coordinator]) expect((await get(SCREENS["/team/messages"], id)).status).toBe(200);
   });
 
   test("each role lands on its main work", () => {

@@ -70,6 +70,10 @@ export type MessageRow = z.infer<typeof MessageRow>;
  * The Deal Room at a glance (M3.6): numbers only, for every role on the team, and Oversight's home until its
  * reports come (M4.3). No names, no records, no documents and no money: conversion values stay with the lead.
  */
+/** One way of breaking a number down: each group's count, largest first. */
+export const Breakdown = z.object({ by: z.string(), rows: z.array(z.object({ label: z.string(), count: z.number().int() })) });
+export type Breakdown = z.infer<typeof Breakdown>;
+
 export const DealRoomOverview = z.object({
   event: z.object({ id: z.string(), name: z.string(), now: z.string() }),
   applications: z.object({ started: z.number(), submitted: z.number(), inReview: z.number(), infoRequested: z.number(), decided: z.number() }),
@@ -78,5 +82,11 @@ export const DealRoomOverview = z.object({
   meetings: z.object({ proposed: z.number(), confirmed: z.number(), held: z.number(), noShow: z.number() }),
   sessions: z.object({ planned: z.number(), held: z.number(), attended: z.number() }),
   followUps: z.object({ open: z.number(), overdue: z.number() }),
+  /**
+   * Each area broken down, still in counts only (M3.6): by pathway, mission, status, decision, sector, country, day,
+   * format or stage. In a breakdown that could point to one organisation (sector, country), a group under 3 is
+   * folded into "Other".
+   */
+  breakdowns: z.record(z.enum(["applications", "participants", "matching", "meetings", "sessions", "followUps"]), z.array(Breakdown)),
 });
 export type DealRoomOverview = z.infer<typeof DealRoomOverview>;

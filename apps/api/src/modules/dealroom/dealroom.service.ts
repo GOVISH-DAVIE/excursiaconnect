@@ -2,16 +2,16 @@
  * The Deal Room team's use cases. Deny by default: the signed-in person must be on this event's Deal Room team; the
  * rules then check their role. Every change goes through runCommand (dealroom.commands.ts).
  */
-import type { ApplicationSummary, AssignReviewerInput, DealRoomOverview, MessageRow, StaffMember, TeamView } from "@excursia/contracts/dealroom";
+import type { ApplicationSummary, AssignReviewerInput, Breakdown, DealRoomOverview, MessageRow, StaffMember, TeamView } from "@excursia/contracts/dealroom";
 import type { CheckKycInput, DecideInput, DocumentLink, ReadinessInput, RecommendInput, RequestInfoInput, ReviewView, RfiExpiryInput, SanctionsInput, ScoreInput, VerifyInput, WaiveFeeInput } from "@excursia/contracts/review";
 import type { Action } from "@excursia/domain/core/reducer";
 import { nairobiNow, type Actor } from "@excursia/domain/ctx";
-import { bothAccepted, decisionOf, drCan, funnel, oppOpen, oppOverdue, roleOf } from "@excursia/domain/dealroom/logic";
+import { bothAccepted, decisionOf, drCan, funnel, oppOpen, oppOverdue, ROLE_LABEL, roleOf } from "@excursia/domain/dealroom/logic";
 import { stateOf } from "./dealroom.commands";
 import { dealRoomGaps } from "@excursia/domain/dealroom/defaults";
 import type { DealRoomSettings, DealRoomSettingsInput, ExtendRetentionInput } from "@excursia/contracts/onboarding";
 import { retentionDate } from "@excursia/domain/dealroom/apply";
-import type { DrApplication, DrStaff } from "@excursia/domain/dealroom/types";
+import type { DealRoomState, DrApplication, DrStaff } from "@excursia/domain/dealroom/types";
 import type { AppState, Delegate } from "@excursia/domain/types";
 import type { BadgeDetailsInput, ReissueBadgeInput, StaffBadge } from "@excursia/contracts/badge";
 import type { Storage } from "../../storage/storage";
@@ -24,7 +24,7 @@ import type { DealRoomRepo } from "./dealroom.repo";
 /** Still with the applicant: nothing is decided or verified on these. */
 const OPEN = ["Lead", "Invited", "Draft"];
 
-const toStaff = (s: DrStaff): StaffMember => ({ id: s.id, name: s.name, role: s.role, canDecide: s.canDecide, canReview: s.active && s.role !== "Operations" });
+const toStaff = (s: DrStaff): StaffMember => ({ id: s.id, name: s.name, role: s.role, canDecide: s.canDecide, canReview: s.active && drCan(s, "review") });
 
 type AppRow = Awaited<ReturnType<DealRoomRepo["listApplications"]>>[number];
 const toSummary = (r: AppRow): ApplicationSummary => {
@@ -55,6 +55,77 @@ export type DealRoomDeps = {
   /** Local and staging only: open files still waiting for the virus scan (M1.2). Production refuses them. */
   allowUnscanned: boolean;
 };
+
+/** Counts by group, largest first; with `fold`, groups under 3 go into "Other", so no group points to one organisation. */
+function tally<T>(by: string, items: T[], key: (x: T) => string | undefined, fold = false, order?: (label: string) => string): Breakdown {
+  const counts = new Map<string, number>();
+  for (const x of items) {
+    const k = key(x)?.trim() || "Not given";
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  let rows = [...counts].map(([label, count]) => ({ label, count }));
+  if (fold) {
+    const small = rows.filter((r) => r.count < SMALL_GROUP);
+    const other = small.reduce((n, r) => n + r.count, 0);
+    rows = rows.filter((r) => r.count >= SMALL_GROUP);
+    if (other) rows.push({ label: "Other", count: other });
+  }
+  // largest first, unless the groups have an order of their own (days, in date order)
+  const rank = (r: { label: string; count: number }) => (order ? order(r.label) : "");
+  return { by, rows: rows.sort((a, b) => (a.label === "Other" ? 1 : b.label === "Other" ? -1 : rank(a).localeCompare(rank(b)) || b.count - a.count || a.label.localeCompare(b.label))) };
+}
+const SMALL_GROUP = 3;
+
+/** The overview's drill-downs (M3.6): each area by the groups the team and oversight ask about, counts only. */
+function breakdownsOf(dr: DealRoomState, eventId: string, at: string): DealRoomOverview["breakdowns"] {
+  const cfg = dr.configs[eventId];
+  const mission = (id: string | undefined) => cfg?.missions.find((m) => m.id === id)?.name ?? (id ? "Other mission" : undefined);
+  const apps = dr.apps.filter((a) => a.eventId === eventId && a.status !== "Lead" && a.status !== "Invited");
+  const submitted = apps.filter((a) => !!a.ref);
+  const decided = submitted.filter((a) => a.type === "seeker" && decisionOf(a));
+  const inTheRoom = submitted.filter((a) => (a.type === "seeker" ? decisionOf(a)?.decision === "Qualified" || decisionOf(a)?.decision === "Conditional" : a.verification?.state === "Verified"));
+  const byId = new Map(dr.apps.map((a) => [a.id, a]));
+  const matches = dr.matches.filter((m) => m.eventId === eventId);
+  const meetings = dr.meetings.filter((m) => m.eventId === eventId);
+  const sessions = dr.sessions.filter((s) => s.eventId === eventId && !s.cancelled);
+  const opps = dr.opportunities.filter((o) => o.eventId === eventId);
+  const day = (stamp: string) => new Date(`${stamp.slice(0, 10)}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+  // a day's label back to its date, so the days come in date order
+  const dated = new Map<string, string>();
+  const dayOf = (stamp: string) => {
+    const label = day(stamp);
+    dated.set(label, stamp.slice(0, 10));
+    return label;
+  };
+  const byDate = (label: string) => dated.get(label) ?? label;
+  const matchStage = (m: (typeof matches)[number]) =>
+    m.decision !== "Approved" ? m.decision : bothAccepted(m) ? "Both said yes" : m.intro ? "Introduced, waiting for answers" : "Approved, not introduced";
+  return {
+    applications: [
+      tally("Pathway", apps, (a) => ROLE_LABEL[roleOf(a)]),
+      tally("Mission", apps, (a) => mission(a.mission)),
+      tally("Where it stands", apps, (a) => a.status),
+    ],
+    participants: [
+      tally("Decision on capital seekers", decided, (a) => decisionOf(a)?.decision),
+      tally("Sector, of those in the Deal Room", inTheRoom, (a) => a.org.sector, true),
+      tally("Country, of those in the Deal Room", inTheRoom, (a) => a.org.country, true),
+    ],
+    matching: [
+      tally("Where each match stands", matches, matchStage),
+      tally("Mission of the capital seeker", matches, (m) => mission(byId.get(m.seekerId)?.mission)),
+    ],
+    meetings: [
+      tally("Day, not counting cancelled", meetings.filter((m) => m.status !== "Cancelled"), (m) => dayOf(m.start), false, byDate),
+      tally("Status", meetings, (m) => m.status),
+    ],
+    sessions: [
+      tally("Format", sessions, (s) => s.format),
+      tally("Day", sessions, (s) => dayOf(s.start), false, byDate),
+    ],
+    followUps: [tally("Stage", opps, (o) => (oppOverdue(o, at) ? `${o.stage} (overdue)` : o.stage))],
+  };
+}
 
 export function createDealRoomService({ repo, commands, storage, now, allowUnscanned }: DealRoomDeps) {
   /** Deny by default: the signed-in person must be on this event's Deal Room team. */
@@ -365,12 +436,14 @@ export function createDealRoomService({ repo, commands, storage, now, allowUnsca
         },
         sessions: { planned: sessions.filter((x) => x.start > at).length, held: sessions.filter((x) => x.end <= at).length, attended: sessions.reduce((n, x) => n + x.attended.length, 0) },
         followUps: { open: opps.filter(oppOpen).length, overdue: opps.filter((o) => oppOverdue(o, at)).length },
+        breakdowns: breakdownsOf(dr, eventId, at),
       };
     },
 
-    /** What the Deal Room has sent, and whether it went (M1.4). Everyone on the team reads it. */
+    /** What the Deal Room has sent, and whether it went (M1.4). The team reads it; oversight reads the overview instead. */
     async messages(session: Resolved, eventId: string): Promise<MessageRow[]> {
-      await staffActor(session, eventId);
+      // every email names its recipient and what it was about: the roles that work with participants, not oversight (M3.6)
+      drCanAny(await staffActor(session, eventId), ["review", "schedule"], "doesn't read the Deal Room's emails");
       return (await repo.messages(eventId)).map((m) => ({
         id: m.id,
         to: m.toName,

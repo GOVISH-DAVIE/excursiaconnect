@@ -90,3 +90,13 @@ describe("Phase 1 refusals give their reason", () => {
     expect(r.refusal).toBe("The Deal Room is archived and read-only");
   });
 });
+
+describe("assigning a reviewer (M3.6)", () => {
+  const app = seed.dealRoom.apps.find((a) => a.ref && a.status === "Submitted")!;
+  test("only to someone whose role reviews: never to a coordinator, operations or oversight", () => {
+    for (const staffId of ["st_coord1", "st_ops1", "st_mom1"]) expect(run({ type: "dr/assign", appIds: [app.id], staffId }, lead).refusal).toBe("That person cannot review applications");
+    const r = run({ type: "dr/assign", appIds: [app.id], staffId: "st_rev2" }, lead);
+    expect(r.refusal).toBeUndefined();
+    expect(r.state.dealRoom.apps.find((a) => a.id === app.id)!.assignee).toBe("st_rev2");
+  });
+});
