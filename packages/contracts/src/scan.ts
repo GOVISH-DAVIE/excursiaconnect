@@ -63,12 +63,53 @@ export const DeskBadgeRow = z.object({
 });
 export type DeskBadgeRow = z.infer<typeof DeskBadgeRow>;
 
-/** The event's badges for the day, for the scanner to decide on while offline. */
-export const BadgeList = z.object({ day: z.string(), now: z.string(), badges: z.array(DeskBadgeRow) });
+/**
+ * Where the scanner stands: the Deal Room desk, or a room's door (M2.2). The desk accredits and checks people in for
+ * the day; a room's door opens for each person's meeting or session in that room.
+ */
+export const Post = z.string().regex(/^(desk|room:[a-z0-9_]{1,60})$/, "the desk or a room");
+export type Post = z.infer<typeof Post>;
+export const BadgesQuery = z.object({ post: Post.default("desk") });
+
+/** A room's meeting or session on the day, as its door needs it (domain dealroom/door.ts, DoorItem). */
+export const DoorItemRow = z.object({
+  kind: z.enum(["meeting", "session"]),
+  id: z.string(),
+  start: z.string(),
+  end: z.string(),
+  table: z.number().int().nullable(),
+  holders: z.array(z.string()),
+  inside: z.array(z.string()),
+  label: z.record(z.string(), z.string()),
+});
+
+/**
+ * The event's badges for the day, for the scanner to decide on while offline; the rooms it may stand at; and, at a
+ * room's door, that room's meetings and sessions for the day.
+ */
+export const BadgeList = z.object({
+  day: z.string(),
+  now: z.string(),
+  badges: z.array(DeskBadgeRow),
+  rooms: z.array(z.object({ id: z.string(), name: z.string() })),
+  door: z.object({ room: z.object({ id: z.string(), name: z.string() }), items: z.array(DoorItemRow) }).nullable(),
+});
 export type BadgeList = z.infer<typeof BadgeList>;
 
+/** Someone on the desk team letting a refused badge through at a door with their own PIN, and why. */
+export const DoorOverride = z.object({ staffId: z.string().max(80), pin: z.string().regex(/^\d{6}$/, "six digits"), reason: z.string().trim().min(3, "say why").max(200) });
+export type DoorOverride = z.infer<typeof DoorOverride>;
+
 /** One scan as the device sends it: its own id, the code, and when it was scanned (ISO), queued offline or not. */
-export const ScanInput = z.object({ id: z.string().uuid(), code: z.string().trim().min(1).max(60), at: z.string().datetime({ offset: true }), offline: z.boolean().default(false) });
+export const ScanInput = z.object({
+  id: z.string().uuid(),
+  code: z.string().trim().min(1).max(60),
+  at: z.string().datetime({ offset: true }),
+  offline: z.boolean().default(false),
+  post: Post.default("desk"),
+  /** a door's refusal let through: only online, as the PIN is checked on the server */
+  override: DoorOverride.optional(),
+});
 export type ScanInput = z.infer<typeof ScanInput>;
 export const ScanBatch = z.object({ scans: z.array(ScanInput).min(1).max(200) });
 export type ScanBatch = z.infer<typeof ScanBatch>;
@@ -82,6 +123,8 @@ export const ScanResult = z.object({
   organisation: z.string().nullable(),
   /** this id was recorded before: the stored verdict, nothing changed */
   duplicate: z.boolean(),
+  /** a door's refusal that someone on the desk team may let through with their PIN */
+  waivable: z.boolean().default(false),
 });
 export type ScanResult = z.infer<typeof ScanResult>;
 

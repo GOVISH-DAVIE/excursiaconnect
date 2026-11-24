@@ -5,14 +5,17 @@
  * signs in with their own PIN; a handheld scanner types the badge code and Enter into the box, or the camera reads
  * the QR where the browser can. Each scan shows the server's verdict; offline, the device decides from the badge
  * list and sends the scans when the connection returns (features/scan/hooks/use-desk.ts).
+ *
+ * The same device may stand at a room's door instead (M2.2): there a badge opens for its holder's meeting or session
+ * in that room, and a refusal the desk team may waive goes through with one of their PINs and a reason.
  */
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ScannerHome } from "@excursia/contracts/scan";
+import type { DoorOverride, ScannerHome } from "@excursia/contracts/scan";
 import { ApiError } from "@/features/http";
 import { scanApi } from "@/features/scan/api";
-import { forgetList, useDesk, type Shown } from "@/features/scan/hooks/use-desk";
+import { forgetList, keepPost, readPost, useDesk, type Shown } from "@/features/scan/hooks/use-desk";
 
 const HOME = ["scan", "home"] as const;
 const HOME_KEY = "desk-home";
@@ -73,10 +76,12 @@ export function Desk() {
   return (
     <div className="min-h-screen bg-paper">
       <main className="mx-auto max-w-lg space-y-4 px-4 py-6">
-        <div className="flex items-baseline justify-between gap-3">
-          <h1 className="h2">Deal Room desk</h1>
-          {home.data && <span className="text-[13px] text-slate">{home.data.device.name}</span>}
-        </div>
+        {!home.data?.signedIn && (
+          <div className="flex items-baseline justify-between gap-3">
+            <h1 className="h2">Deal Room scanner</h1>
+            {home.data && <span className="text-[13px] text-slate">{home.data.device.name}</span>}
+          </div>
+        )}
         {body}
       </main>
     </div>
@@ -161,17 +166,37 @@ function PinPad({ home, onSignedIn }: { home: ScannerHome; onSignedIn: (h: Scann
   );
 }
 
+/** Where the device stands, chosen here and kept on it; a new place starts the scanner afresh for it. */
 function Scanner({ home, onSignedOut }: { home: ScannerHome; onSignedOut: () => void }) {
-  const desk = useDesk(home.event, onSignedOut);
+  const [post, setPost] = useState(() => readPost(home.event.id));
+  const choose = (p: string) => {
+    keepPost(home.event.id, p);
+    setPost(p);
+  };
+  return <AtPost key={post} home={home} post={post} onPost={choose} onSignedOut={onSignedOut} />;
+}
+
+function AtPost({ home, post, onPost, onSignedOut }: { home: ScannerHome; post: string; onPost: (p: string) => void; onSignedOut: () => void }) {
+  const desk = useDesk(home.event, post, onSignedOut);
   const [code, setCode] = useState("");
+  const [letIn, setLetIn] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const submit = async (value: string) => {
+  const atDoor = post !== "desk";
+  const room = desk.rooms.find((r) => `room:${r.id}` === post);
+  const submit = async (value: string, override?: DoorOverride) => {
     setCode("");
-    await desk.scan(value);
+    setLetIn(false);
+    await desk.scan(value, override);
     input.current?.focus();
   };
+  const last = desk.last;
+  const waivable = !!last && last.verdict === "deny" && last.waivable && !last.offline && desk.online;
   return (
     <>
+      <div className="flex items-baseline justify-between gap-3">
+        <h1 className="h2">{atDoor ? `${room?.name ?? "Room"} door` : "Deal Room desk"}</h1>
+        <span className="text-[13px] text-slate">{home.device.name}</span>
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2 text-[14px]">
         <span>
           {home.signedIn?.name} · {home.event.name}
@@ -193,6 +218,21 @@ function Scanner({ home, onSignedOut }: { home: ScannerHome; onSignedOut: () => 
         </span>
       </div>
 
+      <div className="surface flex flex-wrap items-center gap-x-3 gap-y-2 p-4">
+        <label className="label mb-0" htmlFor="post">
+          Scanning at
+        </label>
+        <select id="post" className="input min-w-0 flex-1" value={post} onChange={(e) => onPost(e.target.value)} disabled={desk.queued > 0}>
+          <option value="desk">The Deal Room desk</option>
+          {desk.rooms.map((r) => (
+            <option key={r.id} value={`room:${r.id}`}>
+              {r.name} door
+            </option>
+          ))}
+        </select>
+        {desk.queued > 0 && <p className="w-full text-[13px] text-slate">Send the scans waiting on this device before moving it.</p>}
+      </div>
+
       <form
         className="surface p-4"
         onSubmit={(e) => {
@@ -206,15 +246,27 @@ function Scanner({ home, onSignedOut }: { home: ScannerHome; onSignedOut: () => 
         <div className="flex gap-2">
           <input id="badge-code" ref={input} className="input font-mono" value={code} onChange={(e) => setCode(e.target.value)} autoFocus autoComplete="off" autoCapitalize="characters" spellCheck={false} placeholder="EXC-DR-…" />
           <button className="btn btn-primary" disabled={!code.trim()}>
-            Check in
+            {atDoor ? "Scan in" : "Check in"}
           </button>
         </div>
         <Camera onCode={(c) => void submit(c)} />
       </form>
 
-      {desk.last && <Result s={desk.last} />}
+      {last && <Result s={last} atDoor={atDoor} />}
 
-      {desk.summary && (
+      {waivable && last && !letIn && (
+        <button className="btn btn-secondary w-full" onClick={() => setLetIn(true)}>
+          Let them in with a PIN
+        </button>
+      )}
+      {waivable && last && letIn && <LetIn home={home} onCancel={() => setLetIn(false)} onLetIn={(o) => void submit(last.code, o)} />}
+
+      {atDoor && desk.door && (
+        <p className="text-[14px] text-slate">
+          {desk.door.items ? `${desk.door.items} booked here today · ${desk.door.inside} of the ${desk.door.expected} people expected are in` : "Nothing is booked in this room today"}
+        </p>
+      )}
+      {!atDoor && desk.summary && (
         <p className="text-[14px] text-slate">
           {desk.summary.accredited} of {desk.summary.badges} participants accredited · {desk.summary.arrivedToday} checked in today
         </p>
@@ -248,14 +300,79 @@ function Scanner({ home, onSignedOut }: { home: ScannerHome; onSignedOut: () => 
   );
 }
 
-/** The banner's first word, by what the scan did; a scan sent again shows the stored verdict's own words. */
-const HEADLINE: Record<string, string> = { accredited: "Accredited", early: "Already accredited", arrived: "Checked in", again: "Already checked in" };
+/** A desk team member lets a refused badge through: who they are, their PIN, and why. Checked on the server. */
+function LetIn({ home, onCancel, onLetIn }: { home: ScannerHome; onCancel: () => void; onLetIn: (o: DoorOverride) => void }) {
+  const people = home.operators.filter((o) => o.pinSet);
+  const [staffId, setStaffId] = useState(people.find((o) => o.name === home.signedIn?.name)?.id ?? people[0]?.id ?? "");
+  const [pin, setPin] = useState("");
+  const [reason, setReason] = useState("");
+  return (
+    <form
+      className="surface space-y-3 p-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onLetIn({ staffId, pin, reason: reason.trim() });
+      }}
+    >
+      <h2 className="h2">Let them in</h2>
+      <p className="text-[14px] text-slate">Someone on the desk team lets this badge through with their own PIN. Who and why is recorded with the scan.</p>
+      <div>
+        <label className="label" htmlFor="let-who">
+          Who
+        </label>
+        <select id="let-who" className="input" value={staffId} onChange={(e) => setStaffId(e.target.value)}>
+          {people.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.name}, {o.role}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div>
+        <label className="label" htmlFor="let-pin">
+          Their PIN
+        </label>
+        <input id="let-pin" className="input font-mono tracking-[0.3em]" inputMode="numeric" autoComplete="off" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} />
+      </div>
+      <div>
+        <label className="label" htmlFor="let-why">
+          Why
+        </label>
+        <input id="let-why" className="input" maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Invited by the host on the day" />
+      </div>
+      <div className="flex gap-2">
+        <button type="button" className="btn btn-secondary" onClick={onCancel}>
+          Cancel
+        </button>
+        <button className="btn btn-primary flex-1" disabled={!staffId || pin.length !== 6 || reason.trim().length < 3}>
+          Let them in
+        </button>
+      </div>
+    </form>
+  );
+}
 
-function Result({ s }: { s: Shown }) {
+/** The banner's first word, by what the scan did; a scan sent again shows the stored verdict's own words. */
+const HEADLINE: Record<string, string> = {
+  accredited: "Accredited",
+  early: "Already accredited",
+  arrived: "Checked in",
+  again: "Already in",
+  meeting: "Meeting",
+  session: "Session",
+  override: "Let in",
+  too_early: "Too early",
+  nothing_here: "Not in this room",
+  not_accredited: "Not accredited",
+  pin: "PIN not accepted",
+};
+
+function Result({ s, atDoor }: { s: Shown; atDoor: boolean }) {
   const ok = s.verdict === "allow";
+  const headline = s.outcome === "again" && !atDoor ? "Already checked in" : HEADLINE[s.outcome];
   return (
     <section className={`rounded-2xl px-5 py-6 text-center ${ok ? "bg-ok text-white" : "bg-bad text-white"}`} role="status" aria-live="assertive">
-      <div className="text-[13px] uppercase tracking-wide opacity-80">{HEADLINE[s.outcome] ?? (ok ? "Checked in" : "Refused")}</div>
+      <div className="text-[13px] uppercase tracking-wide opacity-80">{headline ?? (ok ? (atDoor ? "In" : "Checked in") : "Refused")}</div>
       <div className={`mt-1 text-2xl font-medium ${s.name ? "" : "font-mono"}`}>{s.name || s.code}</div>
       {s.organisation && <div className="text-[15px] opacity-90">{s.organisation}</div>}
       <p className="mt-3 text-[15px]">{s.reason}</p>

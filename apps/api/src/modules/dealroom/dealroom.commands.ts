@@ -23,7 +23,7 @@ import { HttpError } from "../../http/errors";
 import { toInstant } from "../../persistence/time";
 import { coreFromRows, coreToRows } from "../events/events.mapper";
 import { dealRoomFromRows, dealRoomToRows, type DealRoomRows } from "./dealroom.mapper";
-import { freeze, type AuditRow, type Changes, type DealRoomRepo, type EventStored, type StaffLink } from "./dealroom.repo";
+import { freeze, type AuditRow, type Changes, type DealRoomRepo, type EventStored, type ScanRow, type StaffLink } from "./dealroom.repo";
 
 /** What the Deal Room's rules read beyond the Deal Room: the event's own core records. Its rooms come from the
  *  Deal Room's settings (roomsOf); zones and the programme join when the rules that read them move onto the
@@ -172,7 +172,14 @@ export type Command = {
   retentionUntil?: (after: AppState) => Date;
   /** A provider's payment this change settles: confirmed in the same transaction, once (backend-plan.md, Payments). */
   payment?: { id: string; receipt: string; raw: object };
+  /** When it happened, if not now: a scan queued on a scanner while it was offline is decided at its own time (M2.2). */
+  at?: Date;
+  /** A door's scan, written with the change, once: a second write of its id undoes the change (DuplicateScan). */
+  scan?: () => ScanRow;
 };
+
+/** The scan's id was already stored: the change it came with is undone, and the stored scan stands. */
+export class DuplicateScan extends Error {}
 
 export type CommandDeps = { repo: DealRoomRepo; now: () => Date; newId?: (prefix: string) => string };
 
@@ -182,9 +189,9 @@ export function createCommands({ repo, now, newId = (p) => `${p}_${randomUUID().
     /** Runs a command; returns the state after it, as committed. */
     run(cmd: Command): Promise<AppState> {
       const scope = cmd.only ? { appId: cmd.only } : undefined;
-      return repo.inEventLock(cmd.eventId, async ({ stored, save, audit, linkStaff, queue, revokeStaff, confirmPayment, moveRetention }) => {
+      return repo.inEventLock(cmd.eventId, async ({ stored, save, audit, linkStaff, queue, revokeStaff, confirmPayment, moveRetention, recordScan }) => {
         if (!stored) throw new HttpError("not_found", "This event has no Deal Room.");
-        const at = nairobiNow(now());
+        const at = nairobiNow(cmd.at ?? now());
         const ctx: Ctx = { now: at, newId, actor: cmd.actor };
         const before = cmd.only ? stateOf(cmd.eventId, stored, at) : stateFor(cmd.eventId, stored, at);
         cmd.owned?.(before);
@@ -228,6 +235,7 @@ export function createCommands({ repo, now, newId = (p) => `${p}_${randomUUID().
         if (cmd.notify) await queue(cmd.notify(state).map((n) => ({ ...n, eventId: cmd.eventId })));
         if (cmd.revoke) await revokeStaff(cmd.revoke);
         if (cmd.payment && !(await confirmPayment(cmd.payment))) throw new HttpError("conflict", "This payment is already settled.");
+        if (cmd.scan && !(await recordScan(cmd.scan()))) throw new DuplicateScan();
         return state;
       }, scope);
     },

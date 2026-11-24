@@ -11,15 +11,26 @@
  * - Scans: each with an id the device made, so sending it again (a retry, the offline queue) records it once. The
  *   device's own time is kept when it is plausible (up to a day old, not ahead of the server); otherwise the
  *   server's. The verdict is the server's, from the desk rule (domain core/desk.ts) the device also runs offline.
+ * - Room doors (M2.2): a scanner may stand at a room's door instead of the desk. There a badge opens for the
+ *   holder's meeting or session in that room (domain dealroom/door.ts, the rule the device also runs offline), and
+ *   the arrival or attendance is written through the Deal Room's rules with the scan, in one transaction, at the
+ *   scan's own time. A refusal staff may waive goes through with a desk team member's own PIN and a reason; a wrong
+ *   PIN counts towards the same lockouts as signing in.
  */
 import { createHash, randomBytes } from "node:crypto";
-import type { BadgeList, DevicesView, DeviceView, EnrolDeviceInput, ScanInput, ScannerHome, ScanResults, ScannerSignInInput } from "@excursia/contracts/scan";
+import type { BadgeList, DevicesView, DeviceView, DoorOverride, EnrolDeviceInput, Post, ScanInput, ScannerHome, ScanResults, ScannerSignInInput } from "@excursia/contracts/scan";
+import type { Action } from "@excursia/domain/core/reducer";
 import { nairobiNow } from "@excursia/domain/ctx";
+import { DOOR_OPENS_MIN, doorItems, doorVerdict, nextFor, type DoorVerdict } from "@excursia/domain/dealroom/door";
+import { addMinutes } from "@excursia/domain/time";
+import type { AppState } from "@excursia/domain/types";
 import { HttpError } from "../../http/errors";
 import { checkPassword, hashPassword } from "../../security/passwords";
 import { sameDigest } from "../../security/secrets";
 import type { AuthService, ClientMeta, Issued, Resolved } from "../auth/auth.service";
-import type { ScanningRepo } from "./scanning.repo";
+import { DuplicateScan, stateOf, type Commands } from "../dealroom/dealroom.commands";
+import type { DealRoomRepo } from "../dealroom/dealroom.repo";
+import type { Recorded, ScanningRepo } from "./scanning.repo";
 
 const MIN = 60_000;
 const PIN_TRIES = 5;
@@ -39,9 +50,11 @@ export const readDeviceCookie = (value: string | undefined): DeviceCookie | null
   return m ? { id: m[1], secret: m[2] } : null;
 };
 
-export type ScanningDeps = { repo: ScanningRepo; auth: AuthService; now: () => Date };
+export type ScanningDeps = { repo: ScanningRepo; auth: AuthService; now: () => Date; dealRoom: DealRoomRepo; commands: Commands };
 
-export function createScanningService({ repo, auth, now }: ScanningDeps) {
+const roomOf = (post: Post) => (post.startsWith("room:") ? post.slice(5) : null);
+
+export function createScanningService({ repo, auth, now, dealRoom, commands }: ScanningDeps) {
   async function event(eventId: string) {
     const e = await repo.event(eventId);
     if (!e) throw new HttpError("not_found", "This event has no Deal Room.");
@@ -61,6 +74,98 @@ export function createScanningService({ repo, auth, now }: ScanningDeps) {
     const d = await repo.device(cookie.id);
     if (!d || d.retiredAt || !sameDigest(d.secretHash, sha256(cookie.secret))) return null;
     return d;
+  }
+
+  /**
+   * A desk team member's PIN at a door, to let a refused badge through: their own, with the same lockouts as signing
+   * in. Why it was refused, if it was; null when it is right.
+   */
+  async function pinRefusal(eventId: string, deviceId: string, o: DoorOverride): Promise<{ problem: string } | { name: string }> {
+    const at = now();
+    const d = await repo.device(deviceId);
+    if (d?.lockedUntil && d.lockedUntil > at) return { problem: `Too many wrong PINs on this scanner. Try again after ${hm(d.lockedUntil)}.` };
+    const op = (await repo.operators(eventId)).find((x) => x.id === o.staffId);
+    const pin = op ? await repo.pinOf(op.userId) : null;
+    if (!op || !pin) return { problem: "Only the desk team, with a PIN set, lets people in at a door." };
+    if (pin.lockedUntil && pin.lockedUntil > at) return { problem: `That PIN is locked after too many wrong tries. Try again after ${hm(pin.lockedUntil)}.` };
+    if (!(await checkPassword(pin.pinHash, o.pin))) {
+      await repo.pinFailure(op.userId, PIN_TRIES, new Date(at.getTime() + LOCK_MS));
+      await repo.deviceFailure(deviceId, DEVICE_TRIES, new Date(at.getTime() + LOCK_MS));
+      return { problem: "That PIN isn't right." };
+    }
+    await repo.pinSuccess(op.userId);
+    return { name: op.name };
+  }
+
+  /**
+   * One scan at a room's door: decided on the Deal Room's state under its lock, at the scan's own time, and written
+   * with what it records, once. A PIN that isn't right records nothing: the device asks again.
+   */
+  async function doorScan(
+    unit: { eventId: string; deviceId: string; userId: string; staffId: string; event: { id: string; startDate: string; endDate: string } },
+    s: ScanInput & { when: Date },
+  ): Promise<Recorded> {
+    const { eventId } = unit;
+    const prior = await repo.storedScan(s.id, eventId);
+    if (prior) return prior;
+    const roomId = roomOf(s.post)!;
+    let override: { by: string; reason: string; name: string } | null = null;
+    if (s.override) {
+      const checked = await pinRefusal(eventId, unit.deviceId, s.override);
+      if ("problem" in checked) return { id: s.id, verdict: "deny", outcome: "pin", reason: checked.problem, name: null, organisation: null, duplicate: false, waivable: true };
+      override = { by: s.override.staffId, reason: s.override.reason, name: checked.name };
+    }
+    let result: Recorded | null = null;
+    let delegateId: string | null = null;
+    const decide = (state: AppState, at: string): Action[] => {
+      const room = state.rooms.find((r) => r.id === roomId);
+      if (!room) throw new HttpError("not_found", "No such room in this Deal Room.");
+      const d = state.delegates.find((x) => x.eventId === eventId && x.badgeCode.toLowerCase() === s.code.trim().toLowerCase());
+      const app = d ? state.dealRoom.apps.find((a) => a.eventId === eventId && a.delegateId === d.id) : undefined;
+      delegateId = d?.id ?? null;
+      const items = doorItems(state, eventId, roomId, at.slice(0, 10));
+      const v: DoorVerdict = doorVerdict(d ? { code: d.badgeCode, eventId: d.eventId, revoked: !!d.cancelled, accredited: d.accredited } : undefined, unit.event, room, items, at, app ? nextFor(state, eventId, app.id, at) : null);
+      const who = { name: d?.name ?? null, organisation: d?.organisation ?? null };
+      const answer = (x: Pick<Recorded, "verdict" | "outcome" | "reason" | "waivable">): Recorded => ({ id: s.id, ...x, ...who, duplicate: false });
+      if (v.verdict === "allow") {
+        result = answer(v);
+        if (!v.record || !d || !v.item) return [];
+        return [v.item.kind === "meeting" ? { type: "dr/doorArrive", meetingId: v.item.id, delegateId: d.id } : { type: "dr/sessionArrive", sessionId: v.item.id, delegateId: d.id }];
+      }
+      if (!override) {
+        result = answer(v);
+        return [];
+      }
+      if (!v.waivable) {
+        result = answer({ ...v, reason: `${v.reason}. A PIN doesn't let this through` });
+        return [];
+      }
+      result = answer({ verdict: "allow", outcome: "override", reason: `Let in by ${override.name}: ${override.reason.trim()}`, waivable: false });
+      // a session here, theirs and not open yet or one running now, counts them as attending; a meeting room records nothing more
+      const code = d!.badgeCode.toLowerCase();
+      const session = items.find((i) => i.kind === "session" && (i.id === v.item?.id || (addMinutes(i.start, -DOOR_OPENS_MIN) <= at && at < i.end)));
+      if (!session || !app || session.inside.includes(code)) return [];
+      return [{ type: "dr/sessionArrive", sessionId: session.id, delegateId: d!.id, override: { by: override.by, reason: override.reason } }];
+    };
+    const row = () => ({ id: s.id, deviceId: unit.deviceId, userId: unit.userId, post: s.post, code: s.code, delegateId, verdict: result!.verdict, reason: result!.reason, at: s.when, offline: s.offline });
+    const run = (build: (state: AppState, at: string) => Action[]) =>
+      commands.run({ eventId, actor: { kind: "staff", id: unit.staffId }, userId: unit.userId, ip: null, at: s.when, actions: (state, ctx) => build(state, ctx.now), scan: row });
+    try {
+      await run(decide);
+    } catch (e) {
+      if (e instanceof DuplicateScan) return (await repo.storedScan(s.id, eventId))!;
+      // the rules refused what the door decided (the state moved under it): recorded as a refusal, with the rule's reason
+      if (!(e instanceof HttpError) || e.code !== "conflict" || !result) throw e;
+      const refused: Recorded = { ...(result as Recorded), verdict: "deny", outcome: "refused", reason: e.message, waivable: false };
+      result = refused;
+      try {
+        await run(() => []);
+      } catch (again) {
+        if (again instanceof DuplicateScan) return (await repo.storedScan(s.id, eventId))!;
+        throw again;
+      }
+    }
+    return result!;
   }
 
   const deviceView = (d: Awaited<ReturnType<ScanningRepo["devices"]>>[number], here: string | null): DeviceView => ({
@@ -151,27 +256,42 @@ export function createScanningService({ repo, auth, now }: ScanningDeps) {
       if (!session.scanner || session.scanner.eventId !== eventId) throw new HttpError("forbidden", "This scanner is signed in for another event.");
       const d = await repo.device(session.scanner.deviceId);
       if (!d || d.retiredAt) throw new HttpError("unauthenticated", "This scanner was retired. Enrol it again from the workspace.");
-      await deskTeam(session, eventId);
-      return { event: await event(eventId), deviceId: d.id };
+      const staff = await deskTeam(session, eventId);
+      return { event: await event(eventId), deviceId: d.id, staffId: staff.id };
     },
 
-    async badges(session: Resolved, eventId: string): Promise<BadgeList> {
+    /** The badge list, the rooms this scanner may stand at, and at a room's door that room's day. */
+    async badges(session: Resolved, eventId: string, post: Post = "desk"): Promise<BadgeList> {
       await this.scanner(session, eventId);
       const local = nairobiNow(now());
-      const badges = await repo.badges(eventId, local.slice(0, 10));
-      return { day: local.slice(0, 10), now: local, badges: badges.map((b) => ({ ...b, arrivedAt: b.arrivedAt ? hm(b.arrivedAt) : null })) };
+      const day = local.slice(0, 10);
+      const [badges, stored] = await Promise.all([repo.badges(eventId, day), dealRoom.load(eventId)]);
+      if (!stored) throw new HttpError("not_found", "This event has no Deal Room.");
+      const state = stateOf(eventId, stored, local);
+      const roomId = roomOf(post);
+      const room = roomId ? state.rooms.find((r) => r.id === roomId) : null;
+      if (roomId && !room) throw new HttpError("not_found", "No such room in this Deal Room.");
+      return {
+        day,
+        now: local,
+        badges: badges.map((b) => ({ ...b, arrivedAt: b.arrivedAt ? hm(b.arrivedAt) : null })),
+        rooms: state.rooms.map((r) => ({ id: r.id, name: r.name })),
+        door: room ? { room: { id: room.id, name: room.name }, items: doorItems(state, eventId, room.id, day) } : null,
+      };
     },
 
     /** A batch of scans, in the order they were made: each recorded once, with the server's verdict. */
     async scan(session: Resolved, eventId: string, scans: ScanInput[]): Promise<ScanResults> {
-      const { event: e, deviceId } = await this.scanner(session, eventId);
+      const { event: e, deviceId, staffId } = await this.scanner(session, eventId);
       const received = now();
       const ordered = [...scans].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-      const results = [];
+      const results: Recorded[] = [];
       for (const s of ordered) {
         const told = new Date(s.at);
         const at = received.getTime() - told.getTime() > MAX_AGE_MS || told.getTime() - received.getTime() > MAX_AHEAD_MS ? received : told;
-        results.push(await repo.record({ id: s.id, eventId, deviceId, userId: session.user.id, code: s.code, at, local: nairobiNow(at), offline: s.offline }, e, hm));
+        // an override's PIN is checked now, so it is only taken from a scan sent as it happens, never from the queue
+        if (roomOf(s.post)) results.push(await doorScan({ eventId, deviceId, userId: session.user.id, staffId, event: e }, { ...s, override: s.offline ? undefined : s.override, when: at }));
+        else results.push(await repo.record({ id: s.id, eventId, deviceId, userId: session.user.id, code: s.code, at, local: nairobiNow(at), offline: s.offline }, e, hm));
       }
       await repo.seen(deviceId, received);
       // answered in the order sent, whatever order they were recorded in

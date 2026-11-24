@@ -59,6 +59,8 @@ export type DrMeetAction =
   /** the server's jobs: a reminder the day before, and half an hour before, a confirmed meeting */
   | { type: "dr/remindMeeting"; meetingId: string; kind: ReminderKind }
   | { type: "dr/arrive"; delegateId: string }
+  /** the room's door scanner: one side of a meeting scanned in at its room (M2.2) */
+  | { type: "dr/doorArrive"; meetingId: string; delegateId: string }
   | { type: "dr/startMeeting"; meetingId: string }
   | { type: "dr/outcome"; meetingId: string; attendance: "Held" | "No-show" | "Cancelled"; noShow?: "seeker" | "provider" | "both"; outcome?: Omit<DrOutcome, "by" | "at">; device?: string; paper?: string }
   | { type: "dr/refill"; meetingId: string; matchId: string }
@@ -615,6 +617,21 @@ export function drMeetReducer(state: AppState, action: DrMeetAction, ctx: Ctx): 
         }),
       };
       return withDr(state, dr);
+    }
+
+    case "dr/doorArrive": {
+      // the badge is the check, as at a session's door: no staff role is needed, only the person's place in it
+      const app = dr.apps.find((a) => a.delegateId === action.delegateId);
+      if (!app) return no(ctx, state, "This badge isn't a Deal Room participant's");
+      const mt = dr.meetings.find((m) => m.id === action.meetingId);
+      if (!mt) return no(ctx, state, "No such meeting");
+      const match = dr.matches.find((x) => x.id === mt.matchId);
+      const side = match?.seekerId === app.id ? "seeker" : match?.providerId === app.id ? "provider" : null;
+      if (!side) return no(ctx, state, `${app.org.name} isn't in this meeting`);
+      if (mt.status !== "Confirmed" && mt.status !== "In progress") return no(ctx, state, `This meeting is ${mt.status.toLowerCase()}`);
+      if (at < addMinutes(mt.start, -15) || at >= mt.end) return no(ctx, state, "The door opens to it from 15 minutes before the start until the end");
+      if (mt.arrivals[side]) return no(ctx, state, "Already scanned in");
+      return withDr(state, patchMeeting(dr, mt.id, (m) => ({ ...m, arrivals: { ...m.arrivals, [side]: at }, history: [...m.history, { at, by: "door", what: `${app.org.name} scanned in at the room door` }] })));
     }
 
     case "dr/startMeeting": {

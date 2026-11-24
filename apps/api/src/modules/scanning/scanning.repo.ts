@@ -14,10 +14,19 @@ import type { Delegate } from "@excursia/domain/types";
 export const DESK_ROLES = ["Lead", "Operations", "Coordinator"];
 
 export type ScanToRecord = { id: string; eventId: string; deviceId: string; userId: string; code: string; at: Date; local: string; offline: boolean };
-export type Recorded = { id: string; verdict: "allow" | "deny"; outcome: string; reason: string; name: string | null; organisation: string | null; duplicate: boolean };
+export type Recorded = { id: string; verdict: "allow" | "deny"; outcome: string; reason: string; name: string | null; organisation: string | null; duplicate: boolean; waivable: boolean };
 
 const asDate = (day: string) => new Date(`${day}T00:00:00Z`);
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+
+async function storedWith(tx: Prisma.TransactionClient | Db, id: string, eventId: string): Promise<Recorded | null> {
+  const row = await tx.scan.findUnique({ where: { id }, select: { eventId: true, verdict: true, reason: true, delegateId: true } });
+  if (!row) return null;
+  if (row.eventId !== eventId) throw new Error("A scan id was sent again for another event");
+  const d = row.delegateId ? await tx.delegate.findUnique({ where: { id: row.delegateId }, select: { record: true } }) : null;
+  const rec = d?.record as unknown as Delegate | undefined;
+  return { id, verdict: row.verdict as Recorded["verdict"], outcome: "recorded", reason: row.reason, name: rec?.name ?? null, organisation: rec?.organisation ?? null, duplicate: true, waivable: false };
+}
 
 export function createScanningRepo(db: Db) {
   return {
@@ -95,16 +104,12 @@ export function createScanningRepo(db: Db) {
       return { day, badges, accredited, arrivedToday };
     },
 
+    /** A scan already stored under this id, as it was answered: sending a scan again changes nothing. */
+    storedScan: (id: string, eventId: string) => storedWith(db, id, eventId),
+
     /** One scan, recorded once (see the top of this file). `hm` formats a stored arrival's time for the verdict. */
     async record(s: ScanToRecord, event: { id: string; startDate: string; endDate: string }, hm: (d: Date) => string): Promise<Recorded> {
-      const stored = async (tx: Prisma.TransactionClient | Db): Promise<Recorded | null> => {
-        const row = await tx.scan.findUnique({ where: { id: s.id }, select: { eventId: true, verdict: true, reason: true, delegateId: true } });
-        if (!row) return null;
-        if (row.eventId !== s.eventId) throw new Error("A scan id was sent again for another event");
-        const d = row.delegateId ? await tx.delegate.findUnique({ where: { id: row.delegateId }, select: { record: true } }) : null;
-        const rec = d?.record as unknown as Delegate | undefined;
-        return { id: s.id, verdict: row.verdict as Recorded["verdict"], outcome: "recorded", reason: row.reason, name: rec?.name ?? null, organisation: rec?.organisation ?? null, duplicate: true };
-      };
+      const stored = (tx: Prisma.TransactionClient | Db) => storedWith(tx, s.id, s.eventId);
       const before = await stored(db);
       if (before) return before;
 
@@ -146,7 +151,7 @@ export function createScanningRepo(db: Db) {
           ON CONFLICT (id) DO NOTHING`;
         // the same id sent twice at once: the other one got in first, and this one's writes go back with it
         if (inserted !== 1) throw new DuplicateScan();
-        return { id: s.id, verdict: v.verdict, outcome: v.outcome, reason: v.reason, name: rec?.name ?? null, organisation: rec?.organisation ?? null, duplicate: false };
+        return { id: s.id, verdict: v.verdict, outcome: v.outcome, reason: v.reason, name: rec?.name ?? null, organisation: rec?.organisation ?? null, duplicate: false, waivable: false };
       }).catch(async (e) => {
         if (e instanceof DuplicateScan) return (await stored(db))!;
         throw e;

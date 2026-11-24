@@ -10,6 +10,8 @@ import Link from "next/link";
 import { useEffect, useRef, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Rail } from "@/components/ui";
+import { ApiError } from "@/features/http";
+import { forgetAllLists } from "@/features/scan/hooks/use-desk";
 import { useSession } from "@/features/auth/hooks/use-session";
 import { useSignOut } from "@/features/auth/hooks/use-sign-in";
 import { useDealRoomEvent } from "@/features/dealroom/hooks/use-deal-room-event";
@@ -60,6 +62,46 @@ export function TeamShell({ children }: { children: ReactNode }) {
       </div>
     </div>
   ) : undefined;
+
+  // the session couldn't be read: say why, rather than wait for ever. A browser signed in as a desk scanner (M2.2)
+  // holds a session that only scans, so the workspace is closed to it until someone signs out of the scanner.
+  if (session.isError) {
+    const scanner = session.error instanceof ApiError && session.error.status === 403;
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-paper px-4">
+        <section className="surface w-full max-w-md p-6">
+          <h1 className="h2">{scanner ? "This browser is a scanner now" : "The workspace can't load"}</h1>
+          <p className="mt-2 text-[15px] text-slate">
+            {scanner ? "It is signed in to scan badges, which opens nothing else. Go back to the scanner, or sign out of it to use the workspace here." : session.error.message}
+          </p>
+          <div className="mt-5 flex flex-wrap gap-2">
+            {scanner ? (
+              <>
+                <Link href="/desk" className="btn btn-primary">
+                  Open the scanner
+                </Link>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    signingOut.current = true;
+                    forgetAllLists();
+                    signOut.mutate(undefined, { onSettled: () => router.replace("/signin") });
+                  }}
+                >
+                  {signOut.isPending ? "Signing out…" : "Sign out of the scanner"}
+                </button>
+              </>
+            ) : (
+              <button type="button" className="btn btn-secondary" onClick={() => void session.refetch()}>
+                Try again
+              </button>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <Rail

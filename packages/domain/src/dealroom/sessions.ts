@@ -8,7 +8,7 @@
 import { no, type Ctx } from "../ctx";
 import type { AppState } from "../types";
 import { addMinutes, crosses, fmtStamp } from "../time";
-import { staffOf, drCan, feeSettled, formatInfo, occupies, qualified, sessionClash, sessionHolds, staffName } from "./logic";
+import { staffOf, drCan, feeSettled, formatInfo, occupies, qualified, sessionClash, sessionHolds, sessionReminderDue, staffName, type ReminderKind } from "./logic";
 import type { DealRoomState, DrApplication, DrSession, MeetingOutcome } from "./types";
 import { programmeLink, send, withDr } from "./util";
 
@@ -21,7 +21,10 @@ export type DrSessionAction =
   | { type: "dr/sessionAttend"; sessionId: string; appId: string; present: boolean }
   | { type: "dr/sessionOutcome"; sessionId: string; appId: string; category: MeetingOutcome; note: string }
   | { type: "dr/sessionCancel"; sessionId: string; reason: string }
-  | { type: "dr/sessionArrive"; sessionId: string; delegateId: string };
+  /** the room's door scanner; with `override`, someone on the desk team let them in with their PIN, and why (M2.2) */
+  | { type: "dr/sessionArrive"; sessionId: string; delegateId: string; override?: { by: string; reason: string } }
+  /** the server's job: a reminder the day before, and half an hour before, to the host and everyone who accepted */
+  | { type: "dr/sessionRemind"; sessionId: string; kind: ReminderKind };
 
 /** Who may be invited: a qualified seeker with the fee settled, or a verified provider or institution. */
 export const invitable = (a: DrApplication) => (a.type === "seeker" ? qualified(a) && feeSettled(a) : a.verification?.state === "Verified");
@@ -197,10 +200,31 @@ export function drSessionReducer(state: AppState, action: DrSessionAction, ctx: 
       // the room's door scanner: the badge is the check, so no staff role is needed, only the person's place in it
       const app = dr.apps.find((a) => a.delegateId === action.delegateId);
       if (!app) return no(ctx, state, "This badge isn't a Deal Room participant's");
-      if (!sessionHolds(s!, app.id)) return no(ctx, state, `${app.org.name} isn't in this session`);
-      if (at < addMinutes(s!.start, -15) || at >= s!.end) return no(ctx, state, "The door opens to it from 15 minutes before the start until the end");
       if (s!.attended.includes(app.id)) return no(ctx, state, "Already scanned in");
-      dr = patch(dr, s!.id, (x) => ({ ...x, attended: [...x.attended, app.id], history: [...x.history, { at, by: "door", what: `${app.org.name} scanned in at the door` }] }));
+      const o = action.override;
+      if (o) {
+        // a PIN at the door lets in someone not on the list, or before the door opens; never after the session ended
+        if (!drCan(staffOf(dr, { kind: "staff", id: o.by }), "liveboard")) return no(ctx, state, "Only the desk team lets people in at a door");
+        if (!o.reason.trim()) return no(ctx, state, "Say why they are let in");
+        if (at >= s!.end) return no(ctx, state, "This session has ended");
+      } else {
+        if (!sessionHolds(s!, app.id)) return no(ctx, state, `${app.org.name} isn't in this session`);
+        if (at < addMinutes(s!.start, -15) || at >= s!.end) return no(ctx, state, "The door opens to it from 15 minutes before the start until the end");
+      }
+      const what = o ? `${app.org.name} let in at the door by ${staffName(dr, o.by)}: ${o.reason.trim()}` : `${app.org.name} scanned in at the door`;
+      dr = patch(dr, s!.id, (x) => ({ ...x, attended: [...x.attended, app.id], history: [...x.history, { at, by: o ? o.by : "door", what }] }));
+      return withDr(state, dr);
+    }
+
+    case "dr/sessionRemind": {
+      if (ctx.actor?.kind !== "system") return no(ctx, state, "Reminders are sent by the system");
+      if (sessionReminderDue(s!, at) !== action.kind) return no(ctx, state, "This reminder isn't due");
+      dr = patch(dr, s!.id, (x) => ({ ...x, reminded: { ...x.reminded, [action.kind]: at } }));
+      const subject =
+        action.kind === "day"
+          ? `Reminder: ${s!.title}, ${when(s!)}, ${roomName(s!.roomId)}`
+          : `${s!.title} starts at ${s!.start.slice(11)}, ${roomName(s!.roomId)}; your badge opens the door from 15 minutes before`;
+      for (const id of new Set([...(s!.host ? [s!.host] : []), ...accepted(s!)])) dr = send(ctx, dr, s!.eventId, id, subject, programmeLink(id), action.kind === "soon" ? "Email and SMS" : "Email");
       return withDr(state, dr);
     }
 

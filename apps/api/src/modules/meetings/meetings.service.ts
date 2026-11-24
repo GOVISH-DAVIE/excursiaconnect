@@ -33,6 +33,7 @@ import {
   drCan,
   dueMeetingLapses,
   dueReminders,
+  dueSessionReminders,
   ics,
   lapsed,
   moveSpot,
@@ -430,7 +431,7 @@ export type MeetingsService = ReturnType<typeof createMeetingsService>;
 
 /**
  * The worker's round: proposals that lapsed unconfirmed, told once; reminders a day before and half an hour before
- * each confirmed meeting. One command per event, worked out again under the lock, so a round never repeats one.
+ * each confirmed meeting, and each session to its host and everyone who accepted. One command per event, worked out again under the lock, so a round never repeats one.
  */
 export function createMeetingJobs({ repo, drRepo, commands, now, log = console }: Omit<MeetingsDeps, "commands"> & { commands: Commands; log?: Pick<Console, "error"> }) {
   return async function round(): Promise<{ lapsed: number; reminded: number }> {
@@ -441,7 +442,7 @@ export function createMeetingJobs({ repo, drRepo, commands, now, log = console }
       const at = nairobiNow(now());
       const dr = stateOf(eventId, stored, at).dealRoom;
       const cfg = dr.configs[eventId];
-      if (!dueMeetingLapses(dr, cfg, at).length && !dueReminders(dr, cfg, at).length) continue;
+      if (!dueMeetingLapses(dr, cfg, at).length && !dueReminders(dr, cfg, at).length && !dueSessionReminders(dr, cfg, at).length) continue;
       try {
         let n = { lapsed: 0, reminded: 0 };
         await commands.run({
@@ -453,8 +454,9 @@ export function createMeetingJobs({ repo, drRepo, commands, now, log = console }
             const c = s.dealRoom.configs[eventId];
             const lapses = dueMeetingLapses(s.dealRoom, c, ctx.now).map((m) => ({ type: "dr/meetingLapse" as const, meetingId: m.id }));
             const reminders = dueReminders(s.dealRoom, c, ctx.now).map((r) => ({ type: "dr/remindMeeting" as const, ...r }));
-            n = { lapsed: lapses.length, reminded: reminders.length };
-            return [...lapses, ...reminders];
+            const sessions = dueSessionReminders(s.dealRoom, c, ctx.now).map((r) => ({ type: "dr/sessionRemind" as const, ...r }));
+            n = { lapsed: lapses.length, reminded: reminders.length + sessions.length };
+            return [...lapses, ...reminders, ...sessions];
           },
         });
         done.lapsed += n.lapsed;

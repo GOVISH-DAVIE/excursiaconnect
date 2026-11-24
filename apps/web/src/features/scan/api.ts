@@ -12,6 +12,6 @@ export const scanApi = {
   home: () => http.get("/v1/scan/device", { schema: ScannerHome }),
   signIn: (staffId: string, pin: string) => http.post("/v1/scan/device/signin", { body: { staffId, pin }, schema: ScannerHome }),
   signOut: () => http.post("/v1/auth/signout"),
-  badges: (eventId: string, etag: string | null) => conditional(`/v1/scan/${eventId}/badges`, etag, BadgeList),
+  badges: (eventId: string, etag: string | null, post = "desk") => conditional(`/v1/scan/${eventId}/badges${post === "desk" ? "" : `?post=${encodeURIComponent(post)}`}`, etag, BadgeList),
   scan: (eventId: string, scans: ScanInput[]) => http.post(`/v1/scan/${eventId}/scans`, { body: { scans }, schema: ScanResults }),
 };

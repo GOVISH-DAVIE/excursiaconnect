@@ -1,7 +1,7 @@
 /** The desk's handlers: parse with the contracts, call the service, answer. The device's cookie is set and read here. */
 import { createHash } from "node:crypto";
 import type { Request, RequestHandler, Response } from "express";
-import { DeviceParams, EnrolDeviceInput, ScanBatch, ScanEventParams, ScannerSignInInput, SetPinInput } from "@excursia/contracts/scan";
+import { BadgesQuery, DeviceParams, EnrolDeviceInput, ScanBatch, ScanEventParams, ScannerSignInInput, SetPinInput } from "@excursia/contracts/scan";
 import type { Config } from "../../config";
 import { readCookie, sessionOf, setSessionCookie, type SessionLocals } from "../../http/session";
 import type { ScanningService } from "./scanning.service";
@@ -59,7 +59,8 @@ export function createScanningController(service: ScanningService, config: Confi
     /** The badge list, with an ETag: a scanner that already has this list gets 304 and nothing else. */
     badges: (async (req, res) => {
       const { eventId } = ScanEventParams.parse(req.params);
-      const body = JSON.stringify(await service.badges(sessionOf(res), eventId));
+      const { post } = BadgesQuery.parse(req.query);
+      const body = JSON.stringify(await service.badges(sessionOf(res), eventId, post));
       const etag = `"${createHash("sha256").update(body).digest("base64url").slice(0, 27)}"`;
       noStore(res).set("ETag", etag);
       if (req.get("if-none-match") === etag) return void res.status(304).end();

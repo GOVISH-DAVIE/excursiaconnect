@@ -876,6 +876,21 @@ export const dueReminders = (dr: DealRoomState, cfg: DrConfig, now: string) =>
     return kind ? [{ meetingId: m.id, kind }] : [];
   });
 
+/** The reminder a session is due now, if any, as for a meeting: one not cancelled, with someone in it, not started. */
+export function sessionReminderDue(s: DrSession, now: string): ReminderKind | undefined {
+  if (s.cancelled || now >= s.start) return undefined;
+  if (!s.host && !Object.values(s.responses).some((r) => r.answer === "Accepted")) return undefined;
+  if (now >= addMinutes(s.start, -REMINDERS.soon)) return s.reminded?.soon ? undefined : "soon";
+  if (now >= addMinutes(s.start, -REMINDERS.day)) return s.reminded?.day ? undefined : "day";
+  return undefined;
+}
+
+export const dueSessionReminders = (dr: DealRoomState, cfg: DrConfig, now: string) =>
+  dr.sessions.filter((s) => s.eventId === cfg.eventId).flatMap((s) => {
+    const kind = sessionReminderDue(s, now);
+    return kind ? [{ sessionId: s.id, kind }] : [];
+  });
+
 /** Live-board flags derived from arrivals and the clock (Flow 4 steps 3 and 4). */
 export function boardFlag(m: DrMeeting, cfg: DrConfig, now: string) {
   if (m.status === "In progress" && now >= m.end) return { kind: "outcome" as const, missing: [] as ("seeker" | "provider")[] };

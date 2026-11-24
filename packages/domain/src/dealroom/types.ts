@@ -570,6 +570,8 @@ export interface DrSession {
   attended: string[];
   outcomes: { appId: string; category: MeetingOutcome; note: string; by: string; at: string }[];
   cancelled?: { by: string; at: string; reason: string };
+  /** The reminders sent to everyone in it: a day before and half an hour before (M2.2, as the meetings'). */
+  reminded?: { day?: string; soon?: string };
   history: DrHistory[];
 }
 

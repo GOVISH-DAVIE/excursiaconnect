@@ -40,6 +40,9 @@ export type Changes = {
   core: { tiers: { upsert: CoreRows["tiers"] }; delegates: { upsert: CoreRows["delegates"] }; badges: { upsert: CoreRows["badges"]; remove: string[] } };
 };
 
+/** A scan at a room's door, as the `scan` table keeps it (scanning.repo.ts keeps the desk's). */
+export type ScanRow = { id: string; deviceId: string; userId: string; post: string; code: string; delegateId: string | null; verdict: string; reason: string; at: Date; offline: boolean };
+
 export type AuditRow = { actorKind: string; actorId: string | null; eventId: string; entity: string; entityId: string; action: string; detail: Prisma.InputJsonValue; ip: string | null };
 
 async function loadWith(c: Client, eventId: string): Promise<EventStored | null> {
@@ -233,6 +236,7 @@ export function createDealRoomRepo(db: Db) {
         revokeStaff: (staffIds: string[]) => Promise<void>;
         confirmPayment: (p: { id: string; receipt: string; raw: object }) => Promise<boolean>;
         moveRetention: (until: Date) => Promise<number>;
+        recordScan: (row: ScanRow) => Promise<boolean>;
       }) => Promise<T>,
       scope?: { appId: string },
     ): Promise<T> {
@@ -273,6 +277,11 @@ export function createDealRoomRepo(db: Db) {
             // every document of the Deal Room still kept moves to its new deletion date; deleted ones stay deleted
             moveRetention: async (until) =>
               (await tx.file.updateMany({ where: { eventId, ownerKind: "dr_application", deletedAt: null }, data: { retentionUntil: until } })).count,
+            // a door's scan, written with what it records: false when its id is already stored (sent twice at once)
+            recordScan: async (r) =>
+              (await tx.$executeRaw`INSERT INTO scan (id, event_id, device_id, user_id, post, code, delegate_id, verdict, reason, scanned_at, offline)
+                VALUES (${r.id}, ${eventId}, ${r.deviceId}, ${r.userId}, ${r.post}, ${r.code}, ${r.delegateId}, ${r.verdict}, ${r.reason}, ${r.at}, ${r.offline})
+                ON CONFLICT (id) DO NOTHING`) === 1,
             queue: async (notes) => {
               if (notes.length)
                 await tx.outboxMessage.createMany({

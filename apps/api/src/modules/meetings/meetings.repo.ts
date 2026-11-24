@@ -16,9 +16,14 @@ export function createMeetingsRepo(db: Db) {
     /** One meeting's two parties, in this event. */
     pairOf: (eventId: string, meetingId: string) => db.drMeeting.findFirst({ where: { id: meetingId, eventId }, select: { seekerId: true, providerId: true } }),
 
-    /** Events with a meeting still ahead that is proposed, confirmed or being moved: a lapse or a reminder may be due. */
-    eventsWithMeetingsAhead: async (at: Date) =>
-      (await db.drMeeting.findMany({ where: { startsAt: { gt: at }, status: { in: ["Proposed", "Change requested", "Confirmed"] } }, distinct: ["eventId"], select: { eventId: true } })).map((r) => r.eventId),
+    /** The events with a meeting or a session still ahead: where a lapse or a reminder may be due. */
+    eventsWithMeetingsAhead: async (at: Date) => {
+      const [meetings, sessions] = await Promise.all([
+        db.drMeeting.findMany({ where: { startsAt: { gt: at }, status: { in: ["Proposed", "Change requested", "Confirmed"] } }, distinct: ["eventId"], select: { eventId: true } }),
+        db.drSession.findMany({ where: { startsAt: { gt: at }, cancelled: false }, distinct: ["eventId"], select: { eventId: true } }),
+      ]);
+      return [...new Set([...meetings, ...sessions].map((r) => r.eventId))];
+    },
   };
 }
 export type MeetingsRepo = ReturnType<typeof createMeetingsRepo>;
