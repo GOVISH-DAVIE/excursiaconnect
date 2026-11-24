@@ -23,6 +23,8 @@ export function linkFor(web: string, r: Recipient, link: string): string {
     // a meeting to confirm, move or add to a calendar, and the reminders before it (M3.2)
     // a meeting, or a session's invitation, move or cancellation: both are on the participant's schedule (M3.2, M3.3)
     if (/[?&](meetings=1|tab=Programme)\b/.test(link) && r.slug) return `${web}/e/${r.slug}/deal-room/meetings`;
+    // the team asks for an update on a follow-up after the summit (M4.1)
+    if (/[?&]followups=1\b/.test(link) && r.slug) return `${web}/e/${r.slug}/deal-room/follow-ups`;
     const apply = r.slug ? `/e/${r.slug}/deal-room/apply` : "/signin";
     return `${web}${apply}${link.includes("invite=") && r.invite ? `?invite=${encodeURIComponent(r.invite)}` : ""}`;
   }
@@ -42,6 +44,10 @@ export function linkFor(web: string, r: Recipient, link: string): string {
     const report = /\/dealroom\/reports\?day=(\d{4}-\d{2}-\d{2})/.exec(link)?.[1];
     if (report) return `${web}/team/live?tab=closeout&day=${report}`;
     if (/\/dealroom\/live\b/.test(link)) return `${web}/team/live`;
+    // one opportunity, or the pipeline: a participant's update, a reassignment, the weekly digest (M4.1)
+    const opp = /\/dealroom\/opportunities\/(op_[a-z0-9_]+)/.exec(link)?.[1];
+    if (opp) return `${web}/team/pipeline/${opp}`;
+    if (/\/dealroom\/opportunities\b/.test(link)) return `${web}/team/pipeline`;
     return `${web}/team`;
   }
   return `${web}${link.startsWith("/") ? link : "/team"}`;

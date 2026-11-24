@@ -68,7 +68,7 @@ function daysOf(state: AppState, eventId: string): string[] {
 }
 
 /** Where a meeting is, as both sides and the team read it. */
-function whereOf(state: AppState, cfg: DrConfig, m: Pick<DrMeeting, "link" | "roomId" | "table">) {
+export function whereOf(state: AppState, cfg: DrConfig, m: Pick<DrMeeting, "link" | "roomId" | "table">) {
   if (m.link) return "Online";
   const room = state.rooms.find((r) => r.id === m.roomId)?.name ?? "a Deal Room room";
   return `${room}${m.table && (cfg.rooms[m.roomId!]?.tables ?? 1) > 1 ? `, table ${m.table}` : ""}`;

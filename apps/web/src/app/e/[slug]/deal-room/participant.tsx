@@ -18,9 +18,10 @@ import { useSession } from "@/features/auth/hooks/use-session";
 import { useSignOut } from "@/features/auth/hooks/use-sign-in";
 import { useIntroductions } from "@/features/matching/hooks/use-introductions";
 import { useMyMeetings } from "@/features/meetings/hooks/use-my-meetings";
+import { useMyFollowUps } from "@/features/pipeline/hooks/use-pipeline";
 
 /** The participant's pages; the badge sits beside them, reached from the application and the meetings. */
-export type ParticipantPath = "apply" | "introductions" | "meetings" | "teaser" | "directory" | "badge";
+export type ParticipantPath = "apply" | "introductions" | "meetings" | "teaser" | "directory" | "follow-ups" | "badge";
 
 /** A titled block of a participant page. */
 export function Panel({ title, children, aside, id }: { title?: string; children: ReactNode; aside?: ReactNode; id?: string }) {
@@ -56,13 +57,15 @@ export function Skeleton({ rows = 3 }: { rows?: number }) {
 type NavItem = { path: ParticipantPath; label: string; count: number };
 
 /** The pages this participant has, by what their applications are: each only once it has something to show. */
-function navFor(apps: MyApplications | undefined, counts: { introductions: number; meetings: number }): NavItem[] {
+function navFor(apps: MyApplications | undefined, counts: { introductions: number; meetings: number; followUps: number | null }): NavItem[] {
   const list = apps ?? [];
   const admitted = list.filter((a) => a.admitted);
   const items: NavItem[] = [{ path: "apply", label: "Application", count: 0 }];
   if (admitted.length) items.push({ path: "introductions", label: "Introductions", count: counts.introductions }, { path: "meetings", label: "Schedule", count: counts.meetings });
   if (admitted.some((a) => a.mode === "seeker")) items.push({ path: "teaser", label: "Teaser", count: 0 });
   if (admitted.some((a) => a.mode !== "seeker")) items.push({ path: "directory", label: "Directory", count: 0 });
+  // after the summit: once a meeting of theirs opened a follow-up (M4.1)
+  if (counts.followUps !== null) items.push({ path: "follow-ups", label: "Follow-ups", count: counts.followUps });
   return items;
 }
 
@@ -151,6 +154,7 @@ export function ParticipantFrame({ slug, page, children }: { slug: string; page:
   // what waits on the participant: an introduction to answer, a meeting to confirm or a move to answer
   const intros = useIntroductions(slug, admitted);
   const meetings = useMyMeetings(slug, admitted);
+  const followUps = useMyFollowUps(slug, admitted);
   const nav = participant
     ? navFor(apps.data, {
         introductions: intros.data?.introductions.filter((i) => i.stage === "Introduced" && !i.mine).length ?? 0,
@@ -158,6 +162,8 @@ export function ParticipantFrame({ slug, page, children }: { slug: string; page:
         meetings:
           (meetings.data?.meetings.filter((m) => m.can.confirm || m.can.answer).length ?? 0) +
           (meetings.data?.sessions.filter((x) => x.role === "invited" && !x.answer && !x.cancelled && x.can.decline).length ?? 0),
+        // requests for an update still to answer; the page shows only once there is something to follow up
+        followUps: followUps.data?.items.length ? followUps.data.items.filter((x) => x.open && x.requests[0] && !x.requests[0].answeredAt).length : null,
       })
     : [];
   const brand = form.data?.brand.primary ?? "#1C1C1E";

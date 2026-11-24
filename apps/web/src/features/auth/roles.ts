@@ -23,6 +23,8 @@ export function rolesOf(s: SessionView | null | undefined) {
     live: m.some((x) => x.role === "dr_lead" || x.role === "dr_operations" || x.role === "dr_coordinator" || x.role === "dr_reviewer"),
     /** reads the Deal Room's emails: everyone on the team but oversight, who reads the overview's counts (M3.6) */
     messages: m.some((x) => x.role === "dr_lead" || x.role === "dr_reviewer" || x.role === "dr_operations" || x.role === "dr_coordinator"),
+    /** works the pipeline after the summit (M4.1): the lead and coordinators see it all; a reviewer, what they own */
+    pipeline: m.some((x) => x.role === "dr_lead" || x.role === "dr_reviewer" || x.role === "dr_coordinator"),
     /** opens applications: the lead and reviewers */
     reviews: m.some((x) => x.role === "dr_lead" || x.role === "dr_reviewer"),
     dealRoomEvent: dr?.eventId ?? null,
@@ -44,6 +46,7 @@ export function menuOf(r: ReturnType<typeof rolesOf>): { href: string; label: st
   if (r.meetings) nav.push({ href: "/team/meetings", label: "Meetings" });
   if (r.sessions) nav.push({ href: "/team/sessions", label: "Sessions" });
   if (r.live) nav.push({ href: "/team/live", label: "Live board" });
+  if (r.pipeline) nav.push({ href: "/team/pipeline", label: "Pipeline" });
   if (r.messages) nav.push({ href: "/team/messages", label: "Messages" });
   if (r.desk) nav.push({ href: "/team/desk", label: "Desk scanners" });
   // the lead sets it up; reviewers read it, as the rubric and windows they work to

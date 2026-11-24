@@ -188,6 +188,7 @@ export function dealRoomToRows(dr: DealRoomState, eventId: string, now: string):
       ownerId: o.owner,
       stage: o.stage,
       closed: !!o.closed,
+      due: /^\d{4}-\d{2}-\d{2}$/.test(o.due ?? "") ? new Date(`${o.due}T00:00:00Z`) : null,
       record: json(o),
     })),
     exceptions: mine(dr.exceptions).map((x) => ({ id: x.id, eventId, at: toInstant(x.at), record: json(x) })),

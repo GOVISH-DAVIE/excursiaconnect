@@ -860,7 +860,7 @@ Each milestone from here on builds its feature the same way, as in [architecture
 | M3.3 | **Sessions**: planning, invitations, answers, attendance from the doors and the coordinator, outcomes; sessions and meetings never overlap | The session rules' tests pass on the server **Built 17 Nov 2026:** the team's Sessions page (plan, change, invite, cancel, attendance, outcomes) and sessions in each participant's schedule (accept or decline, with the reason when a meeting is in the way); every refusal says why; a session holds its room, host and whoever accepted in the database too. Door scans wait for the room doors (M2.2). Notes below |
 | M3.4 | **Live board and desk**: 3-second polling with a version, arrivals, outcomes, refills, the daily close-out, the 19:00 report | Two staff phones agree within 5 seconds **Built 17 Nov 2026:** the team's Live board (phone-first: a sheet from the bottom; beside the board on a big screen), arrivals read from the desk's own table, start, outcome and refill with reasons, an outcome recorded once however often it is sent, the close-out, and the 19:00 report as a worker job. Phones poll every 3 seconds against the board's version (304 when nothing changed); a change on one phone shows on another at its next poll. Notes below |
 | M3.5 | **Offline on the day**: live board and scanners queue offline and sync with client ids; conflicts go to the lead; incidents are logged | A forced 10-minute outage loses nothing **Built 17 Nov 2026:** the live board keeps its last copy and a queue on each phone, and syncs it in one request when the server answers again; each record is recorded once, a resend is dropped, a disagreement waits for the lead; each outage is logged and reported to the lead; a page reloaded offline opens on what the phone kept. The desk scanners already queue and sync once (M2.2). Notes below |
-| M3.6 | **Every role, walked through**: Bouer's lead and reviewers, Excursia's coordinator and operations, Momentum's oversight | No role sees a screen or a record it shouldn't, and no link ends in a refusal **Built 17 Nov 2026, tested by the API; not yet walked in the browser:** each role's menu now holds only the screens the API lets it read, and each role lands on its main work. Two reads were open to the whole team and are now closed: the review queue and the Deal Room set-up. A read-only Overview, counts only, opens for every role, and is oversight's first screen until M4.3. Notes below |
+| M3.6 | **Every role, walked through**: Bouer's lead and reviewers, Excursia's coordinator and operations, Momentum's oversight | No role sees a screen or a record it shouldn't, and no link ends in a refusal **Built 17 Nov 2026, and every role walked through in the browser 24 Nov:** each role's menu now holds only the screens the API lets it read, and each role lands on its main work. Two reads were open to the whole team and are now closed: the review queue and the Deal Room set-up. A read-only Overview, counts only, opens for every role, and is oversight's first screen until M4.3. Notes below |
 | M3.7 | **Freeze and rehearsal**: freeze Fri 22 Jan; rehearsal on staging with real phones Wed 10 Feb; printed backups; restore drill and failover to the standby server | **The summit runs 15 to 18 Feb 2027** |
 
 **Notes on M3.1, matching and introductions, 16 Nov 2026:**
@@ -1120,7 +1120,7 @@ Each milestone from here on builds its feature the same way, as in [architecture
   | Reviewer | Overview, Review queue, Matching, Sessions, Live board, Messages, Deal Room settings (read only) | Review queue |
   | Coordinator | Overview, Matching, Meetings, Sessions, Live board, Messages, Desk scanners | Matching |
   | Operations | Overview, Meetings, Sessions, Live board, Messages, Desk scanners | Meetings |
-  | Oversight | Overview, Messages | Overview |
+  | Oversight | Overview | Overview |
 
 - **Found and fixed:**
   - Every role saw "Review queue". Opening an application refused operations, coordinators and oversight, but the queue itself (`GET /v1/dealroom/:eventId/applications`) answered them, with every applicant's name. The queue now needs the right to review or assign, like the review.
@@ -1133,7 +1133,21 @@ Each milestone from here on builds its feature the same way, as in [architecture
   - `apps/api/tests/roles.test.ts` (18 tests): each of the five roles signs in, takes the web app's own menu and first screen, and opens every staff screen's main read. A screen in the menu answers; any other screen is refused. The overview holds no name or amount. Every email to the team opens a screen in its recipient's menu.
   - The onboarding test now uses the overview, not the set-up, to check that a person removed from the team loses access at once.
   - All 497 tests pass.
-- **Not done:** the walk in the browser, role by role, needs each role signed in on the browser pane.
+- **Walked in the browser, 24 Nov 2026** (Chrome, each role signed in in turn, the API on the summit clock). Each page in each menu was opened, and each role's own work tried:
+  - **Oversight (Momentum):** lands on the Overview; every page outside the menu, typed in, refuses with the reason and shows nothing.
+  - **Reviewer:** scored a criterion with a note; decided Qualified on an ask over USD 10m, which waited for a second decider; approved a match that misses a must-have, with the reason, and sent the introduction; recorded a session outcome and a meeting's outcome on the live board. The set-up reads, with nothing to change.
+  - **Coordinator:** proposed a meeting; moved one to the time the partner asked for; planned a session (refused first over another session, with its name) and invited two; offered two no-shows' slots to waiting pairs; the desk scanners page.
+  - **Lead:** confirmed the reviewer's decision as second decider (the application is Decided, Qualified); assigned an application; changed a setting and changed it back, both in the log; every page opens.
+  - **Operations:** walked on 24 Nov with the room doors (M2.2): the scanner, its PIN and the doors.
+- **Found and fixed in the walk:**
+  - **Messages showed oversight every email**, with applicants' organisations and references and subjects naming pairs and decisions. Oversight's menu no longer has it, and the API refuses it: the lead, reviewers, operations and coordinators read it.
+  - **Applications could be assigned to a coordinator or oversight**, who can't open them; the reviewer filter listed them too. The rule and the team list now take only roles that review.
+  - **Drill-downs on the Overview** (asked for in the walk): each area breaks down by pathway, mission, status, decision, sector, country, day, format or stage, still in counts. A sector or a country under 3 folds into "Other", so no bar points to one organisation. Days come in date order; the open areas are kept in the address.
+  - Offering a no-show's slot now says where the pair meets ("Offered: Mara Growth Fund, 11:55, Deal floor A, table 3. Both still confirm.").
+  - A session refused for a clash kept its message after the time changed; it now clears.
+  - A decision's quoted reason ended in two full stops; the scanners page now mentions the room doors; after a failed staff sign-in, "Your password is set" no longer shows beside the error.
+- **Found and left as designed:** reviewers may take a session's attendance and mark a meeting under way, as the rules let anyone who records outcomes do both. A staff member whose authenticator is removed gets no grace to set it up later.
+- **Tested since:** the roles test (19) adds oversight refused Messages, the overview's breakdowns adding up and holding no organisation's or person's name; a rule test that only reviewing roles can be assigned. All 517 tests pass.
 
 ### Phase 4: After the summit (22 February to 19 March 2027)
 

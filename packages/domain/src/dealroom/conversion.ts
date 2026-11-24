@@ -6,7 +6,7 @@ import { no, type Ctx } from "../ctx";
 import type { AppState } from "../types";
 import { CLOSE_REASONS, OPEN_STAGES, staffOf, drCan, oppOpen, oppOverdue, oppParties, staffName } from "./logic";
 import type { CloseReason, DealRoomState, DrDocument, DrOpportunity, DrOppOutcome, DrScriptStep, OppStage, OutcomeKind } from "./types";
-import { leadOf, portal, send, withDr } from "./util";
+import { followUpsLink, leadOf, send, withDr } from "./util";
 
 /** The tiers that rest on a signed document: a signed commitment, financing approved but not disbursed, and deployed. */
 export const SIGNED: OutcomeKind[] = ["Signed commitment", "Approved, not disbursed", "Deployed"];
@@ -41,8 +41,55 @@ function sendAt(ctx: Ctx, dr: DealRoomState, at: string, eventId: string, to: st
   return send({ ...ctx, now: at }, dr, eventId, to, subject, link, "Email");
 }
 
-/** One change to an opportunity, or null when a rule refuses it. */
+/** Why a rule refuses this change to an opportunity, or undefined when it may be made (M4.1: every refusal says why). */
+export function stepRefusal(dr: DealRoomState, o: DrOpportunity, step: DrScriptStep, at: string): string | undefined {
+  const day = at.slice(0, 10);
+  const closedWhy = o.closed ? "This opportunity is closed" : o.stage === "Closed – won" ? "This opportunity is won and closed" : undefined;
+  switch (step.kind) {
+    case "stage":
+      if (closedWhy) return closedWhy;
+      if (step.stage === o.stage) return `It is already at ${o.stage}`;
+      if (![...OPEN_STAGES, "Closed – won"].includes(step.stage)) return "Close it with a reason instead";
+      if ((step.stage === "Diligence" || step.stage === "Negotiation") && !step.evidence.trim()) return step.stage === "Diligence" ? "Diligence needs its evidence: a note or the counterparty's data request" : "Negotiation needs its evidence: a term sheet or written proposal";
+      if (step.stage === "Closed – won" && !o.outcomes.some((x) => SIGNED.includes(x.kind))) return "Won needs a signed commitment recorded as an outcome first";
+      return undefined;
+    case "outcome": {
+      const x = step.outcome;
+      if (o.closed) return "This opportunity is closed";
+      if (!x.date) return "Give the date of the outcome";
+      if (x.date > day) return "An outcome can't be dated in the future";
+      if (!x.evidence.trim()) return "Say what evidences it";
+      if (SIGNED.includes(x.kind) && (!x.amount || x.amount <= 0 || !x.currency)) return `${x.kind} needs an amount and a currency`;
+      if (x.kind === "Signed commitment" && !x.instrument) return "A signed commitment names its pathway: debt, equity or another instrument";
+      return undefined;
+    }
+    case "update":
+      return step.text.trim() ? undefined : "Write the update";
+    case "next":
+      if (closedWhy) return closedWhy;
+      if (!step.nextAction.trim()) return "Say what the next action is";
+      if (!step.due) return "Give the next action a due date";
+      if (step.due < day) return "The due date has passed: choose today or later";
+      return undefined;
+    case "close":
+      if (closedWhy) return closedWhy;
+      if (!CLOSE_REASONS.includes(step.reason)) return "Choose a close reason";
+      if (!step.note.trim()) return "Add a note on why it closed";
+      return undefined;
+    case "review":
+      if (closedWhy) return closedWhy;
+      if (o.reviews.some((r) => r.month === at.slice(0, 7))) return "Already reviewed this month";
+      return undefined;
+    case "request":
+      if (closedWhy) return closedWhy;
+      if (!oppParties(dr, o)[step.to]) return `This opportunity has no ${step.to}`;
+      return undefined;
+  }
+}
+
+/** One change to an opportunity, or null when a rule refuses it (`stepRefusal` says why). */
 export function applyStep(ctx: Ctx, dr: DealRoomState, o: DrOpportunity, step: DrScriptStep, by: string, at: string): DealRoomState | null {
+  if (stepRefusal(dr, o, step, at)) return null;
   const day = at.slice(0, 10);
   const log = (x: DrOpportunity, what: string) => ({ ...x, history: [...x.history, { at, by, what }] });
   switch (step.kind) {
@@ -91,7 +138,7 @@ export function applyStep(ctx: Ctx, dr: DealRoomState, o: DrOpportunity, step: D
       const app = oppParties(dr, o)[step.to];
       if (!app) return null;
       const next = patchOpp(dr, o.id, (y) => log({ ...y, requests: [...y.requests, { id: ctx.newId("rq"), to: step.to, at, by }] }, `Status update requested from the ${step.to}`));
-      return sendAt(ctx, next, at, o.eventId, app.id, `The Deal Room team asks for an update, ${new Date(day + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })}`, portal(app));
+      return sendAt(ctx, next, at, o.eventId, app.id, `The Deal Room team asks for an update, ${new Date(day + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })}`, followUpsLink(app.id));
     }
   }
 }
@@ -112,33 +159,62 @@ export function drConvReducer(state: AppState, action: DrConvAction, ctx: Ctx): 
     return withDr(state, { ...dr, configs: { ...dr.configs, [c.eventId]: { ...c, rules: { ...c.rules, retentionMonths: c.rules.retentionMonths + action.months }, log: [...c.log, { at, by: me!.id, what }] } }, adminLog: [{ at, by: me!.id, what }, ...dr.adminLog] });
   }
 
+  // tracking ends on the event's conversion end date: the records are then read-only, and exportable (PRD Conversion req. 7)
+  const ended = (eventId: string) => {
+    const end = dr.configs[eventId]?.rules.conversionEnd;
+    return end && at.slice(0, 10) > end ? `Tracking ended on ${end}: the records are read-only` : undefined;
+  };
+
   if (action.type === "dr/oppReview") {
-    if (!drCan(me, "conversion")) return state;
+    if (!drCan(me, "conversion")) return no(ctx, state, "Only the lead and coordinators review the pipeline");
     let next = dr;
+    let why: string | undefined;
     for (const id of action.oppIds) {
       const o = next.opportunities.find((x) => x.id === id);
-      const r = o && applyStep(ctx, next, o, { kind: "review", note: action.note }, me!.id, at);
+      if (!o) continue;
+      why = ended(o.eventId) ?? stepRefusal(next, o, { kind: "review", note: action.note }, at);
+      const r = !why && applyStep(ctx, next, o, { kind: "review", note: action.note }, me!.id, at);
       if (r) next = r;
     }
-    return withDr(state, next);
+    return next === dr ? no(ctx, state, why ?? "Nothing to review") : withDr(state, next);
   }
 
   const o = dr.opportunities.find((x) => x.id === action.oppId);
-  if (!o) return state;
+  if (!o) return no(ctx, state, "No such opportunity");
+  const end = ended(o.eventId);
+  if (end) return no(ctx, state, end);
+  const refuse = (step: DrScriptStep) => stepRefusal(dr, o, step, at);
 
   // participants answer a status request from their portal; the owner keeps the stage (PRD Conversion req. 6)
   if (action.type === "dr/oppReply") {
     const app = oppParties(dr, o)[action.side];
-    if (!app) return state;
-    let next = applyStep(ctx, dr, o, { kind: "update", from: action.side, text: action.text, doc: action.doc }, app.id, at);
-    if (!next) return state;
+    if (!app) return no(ctx, state, `This opportunity has no ${action.side}`);
+    // only that side's own account answers for it
+    if (ctx.actor && !(ctx.actor.kind === "applicant" && ctx.actor.appId === app.id)) return no(ctx, state, "You can answer only for your own organisation");
+    const step = { kind: "update" as const, from: action.side, text: action.text, doc: action.doc };
+    const why = refuse(step);
+    if (why) return no(ctx, state, why);
+    let next = applyStep(ctx, dr, o, step, app.id, at)!;
     next = send(ctx, next, o.eventId, o.owner, `A participant sent an update on an opportunity you own`, `/dealroom/opportunities/${o.id}`, "Email");
     return withDr(state, next);
   }
 
   // the owner works the record; the lead can work any of them
-  const works = !!me?.active && (me.role === "Lead" || me.id === o.owner);
-  if (!works) return state;
+  if (!me?.active) return no(ctx, state, "Only the Deal Room team works the pipeline");
+  const works = me.role === "Lead" || me.id === o.owner;
+  if (!works && action.type !== "dr/oppReassign") return no(ctx, state, "Only its owner or the lead works this opportunity");
+
+  const step: DrScriptStep | null =
+    action.type === "dr/oppStage" ? { kind: "stage", stage: action.stage, evidence: action.evidence }
+    : action.type === "dr/oppOutcome" ? { kind: "outcome", outcome: action.outcome }
+    : action.type === "dr/oppNext" ? { kind: "next", nextAction: action.nextAction, due: action.due }
+    : action.type === "dr/oppNote" ? { kind: "update", from: "owner", text: action.text, doc: action.doc }
+    : action.type === "dr/oppClose" ? { kind: "close", reason: action.reason, note: action.note }
+    : null;
+  if (step) {
+    const why = refuse(step);
+    if (why) return no(ctx, state, why);
+  }
 
   let next: DealRoomState | null = null;
   switch (action.type) {
@@ -157,20 +233,30 @@ export function drConvReducer(state: AppState, action: DrConvAction, ctx: Ctx): 
     case "dr/oppClose":
       next = applyStep(ctx, dr, o, { kind: "close", reason: action.reason, note: action.note }, me!.id, at);
       break;
-    case "dr/oppRequest":
+    case "dr/oppRequest": {
+      if (!action.to.length) return no(ctx, state, "Choose who to ask");
+      for (const to of action.to) {
+        const why = refuse({ kind: "request", to });
+        if (why) return no(ctx, state, why);
+      }
       next = dr;
       for (const to of action.to) next = applyStep(ctx, next, next.opportunities.find((x) => x.id === o.id)!, { kind: "request", to }, me!.id, at) ?? next;
-      if (next === dr) next = null;
       break;
+    }
     case "dr/oppReassign": {
-      const to = dr.staff.find((s) => s.id === action.owner && s.active && s.role !== "Operations");
-      if (!drCan(me, "conversion") || !to || to.id === o.owner || !oppOpen(o) || !action.reason.trim()) return state;
+      if (!drCan(me, "conversion")) return no(ctx, state, "Only the lead and coordinators reassign an opportunity");
+      if (!oppOpen(o)) return no(ctx, state, "This opportunity is closed");
+      // an owner works the record for months: the lead, a reviewer or a coordinator; not operations, never oversight
+      const to = dr.staff.find((s) => s.id === action.owner && s.active && s.role !== "Operations" && s.role !== "Oversight");
+      if (!to) return no(ctx, state, "Choose someone on the team who can own it");
+      if (to.id === o.owner) return no(ctx, state, `${to.name} already owns it`);
+      if (!action.reason.trim()) return no(ctx, state, "Say why it is reassigned");
       next = patchOpp(dr, o.id, (y) => ({ ...y, owner: to.id, history: [...y.history, { at, by: me!.id, what: `Reassigned from ${staffName(dr, o.owner)} to ${to.name}: ${action.reason.trim()}` }] }));
       next = send(ctx, next, o.eventId, to.id, "A Deal Room opportunity is reassigned to you", `/dealroom/opportunities/${o.id}`, "Email");
       break;
     }
   }
-  return next ? withDr(state, next) : state;
+  return next ? withDr(state, next) : no(ctx, state, "This change wasn't made");
 }
 
 /**

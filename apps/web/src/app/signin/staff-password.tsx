@@ -71,7 +71,8 @@ export function StaffPassword({ onNext }: { onNext: (r: SignInNext) => void }) {
 
   return (
     <Step title="Staff sign-in">
-      {justSet && <Notice>Your password is set, and any other sign-ins have ended. Sign in with it now.</Notice>}
+      {/* once a sign-in fails, only the error shows: the two together read as a contradiction */}
+      {justSet && !signIn.error && <Notice>Your password is set, and any other sign-ins have ended. Sign in with it now.</Notice>}
       <form
         className="space-y-4"
         onSubmit={(e) => {

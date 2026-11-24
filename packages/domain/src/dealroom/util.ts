@@ -21,6 +21,8 @@ export function send(ctx: Ctx, dr: DealRoomState, eventId: string, to: string, s
 }
 
 export const portal = (a: DrApplication) => `/dr/${a.id}`;
+/** Where a request for a status update points: the participant's follow-ups (M4.1; on the server, the event's page for them). */
+export const followUpsLink = (appId: string) => `/dr/${appId}?followups=1`;
 /** Where a message about the badge points: the participant's badge (on the server, the event's badge page). */
 export const badgeLink = (a: DrApplication) => `/dr/${a.id}?badge=1`;
 /** Where a message about an introduction points: the participant's introductions (on the server, the event's page for them). */

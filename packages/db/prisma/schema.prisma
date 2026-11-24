@@ -455,11 +455,13 @@ model DrOpportunity {
   ownerId   String   @map("owner_id")
   stage     String
   closed    Boolean  @default(false)
+  due       DateTime? @db.Date // the next action's due date (M4.1): the pipeline lists and flags overdue ones from it
   record    Json
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@index([matchId])
   @@index([meetingId])
+  @@index([eventId, ownerId])
   @@map("dr_opportunity")
 }
 
